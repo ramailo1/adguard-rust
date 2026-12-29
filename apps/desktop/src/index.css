@@ -2,6 +2,28 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --adg-bg: 19 23 21;
+  --adg-surface: 26 32 29;
+  --adg-surface-elevated: 33 41 37;
+  --adg-border: 42 53 48;
+  --adg-text: #f1f5f9;
+  --adg-scroll-thumb: #2e3b34;
+  --adg-scroll-thumb-hover: #3f5248;
+  color-scheme: dark;
+}
+
+html.light {
+  --adg-bg: 244 247 245;
+  --adg-surface: 255 255 255;
+  --adg-surface-elevated: 238 243 240;
+  --adg-border: 218 226 221;
+  --adg-text: #18201c;
+  --adg-scroll-thumb: #c4d0c9;
+  --adg-scroll-thumb-hover: #9eb0a5;
+  color-scheme: light;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -9,9 +31,10 @@
 body {
   margin: 0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-  background: #131715;
-  color: #f1f5f9;
+  background: rgb(var(--adg-bg));
+  color: var(--adg-text);
   overflow: hidden;
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
 ::-webkit-scrollbar {
@@ -19,12 +42,85 @@ body {
   height: 7px;
 }
 ::-webkit-scrollbar-track {
-  background: #131715;
+  background: rgb(var(--adg-bg));
 }
 ::-webkit-scrollbar-thumb {
-  background: #2e3b34;
+  background: var(--adg-scroll-thumb);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3f5248;
+  background: var(--adg-scroll-thumb-hover);
+}
+
+/* Light mode text & alert contrast overrides */
+html.light .text-white {
+  color: #18201c;
+}
+html.light .text-slate-100,
+html.light .text-slate-200 {
+  color: #1e293b;
+}
+html.light .text-slate-300 {
+  color: #334155;
+}
+html.light .text-slate-400 {
+  color: #52625a;
+}
+html.light .text-slate-500 {
+  color: #64748b;
+}
+html.light .bg-slate-800,
+html.light .bg-slate-800\/80,
+html.light .bg-slate-900 {
+  background-color: #e4ebe7;
+  color: #334155;
+}
+
+/* Keep crisp white text on solid accent buttons/badges */
+html.light .bg-adguard-emerald,
+html.light .bg-adguard-emerald *,
+html.light .bg-rose-500,
+html.light .bg-rose-500 *,
+html.light .bg-sky-500,
+html.light .bg-sky-500 * {
+  color: #ffffff;
+}
+
+/* High-contrast soft status badges & banners in Light mode */
+html.light .text-amber-100,
+html.light .text-amber-200,
+html.light .text-amber-300 {
+  color: #92400e;
+}
+html.light .text-amber-400 {
+  color: #b45309;
+}
+html.light .text-rose-200,
+html.light .text-rose-300,
+html.light .text-rose-400 {
+  color: #be123c;
+}
+html.light .text-sky-100,
+html.light .text-sky-200,
+html.light .text-sky-300 {
+  color: #0369a1;
+}
+html.light .text-emerald-100,
+html.light .text-emerald-200 {
+  color: #166534;
+}
+html.light .text-adguard-emerald {
+  color: #2f854d;
+}
+html.light .hover\:text-white:hover {
+  color: #0f172a;
+}
+html.light input,
+html.light select,
+html.light textarea {
+  color: #18201c;
+}
+html.light input::placeholder,
+html.light textarea::placeholder {
+  color: #6b7c73;
 }

@@ -7,10 +7,12 @@ import {
   CheckCircle2,
   Headphones,
   Home,
+  Moon,
   RefreshCw,
   Settings,
   Shield,
   ShieldCheck,
+  Sun,
 } from "lucide-react";
 import { api } from "./api";
 import { AppsManagementPage } from "./pages/AppsManagementPage";
@@ -104,6 +106,27 @@ export default function App() {
       uNav.then((f) => f());
     };
   }, []);
+
+  useEffect(() => {
+    const theme = config?.application.color_theme ?? "Dark";
+    const apply = (isLight: boolean) => {
+      document.documentElement.classList.toggle("light", isLight);
+      document.documentElement.classList.toggle("dark", !isLight);
+    };
+    if (theme === "Light") {
+      apply(true);
+      return;
+    }
+    if (theme === "Dark") {
+      apply(false);
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    apply(mq.matches);
+    const handler = (e: MediaQueryListEvent) => apply(e.matches);
+    mq.addEventListener("change", handler);
+    return () => mq.removeEventListener("change", handler);
+  }, [config?.application.color_theme]);
 
   const persistConfig = async (next: EntireSettings) => {
     setConfig(next);
@@ -222,19 +245,49 @@ export default function App() {
           })}
         </nav>
 
-        <div className="mt-auto rounded-lg border border-adguard-border bg-adguard-bg/70 p-3 text-xs">
-          <div className="flex items-center gap-2 font-medium text-slate-200">
-            <span
-              className={`h-2 w-2 rounded-full transition-colors ${
-                status.active ? "bg-adguard-emerald" : "bg-rose-500"
-              }`}
-            />
-            {status.service_mode === "RemoteService"
-              ? "adguard-rust-svc"
-              : "Embedded Engine"}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-400">
-            {status.mode} · {status.is_admin ? "Admin" : "User"}
+        <div className="mt-auto space-y-2">
+          <button
+            type="button"
+            onClick={() => {
+              const nextTheme =
+                config.application.color_theme === "Light" ? "Dark" : "Light";
+              persistConfig({
+                ...config,
+                application: { ...config.application, color_theme: nextTheme },
+              });
+            }}
+            className="flex w-full items-center justify-between rounded-lg border border-adguard-border bg-adguard-bg/70 px-3 py-2 text-xs font-medium text-slate-300 transition hover:bg-adguard-surface-elevated"
+            title="Switch between Light and Dark mode"
+          >
+            <span className="flex items-center gap-2">
+              {config.application.color_theme === "Light" ? (
+                <Moon className="h-3.5 w-3.5 text-adguard-emerald" />
+              ) : (
+                <Sun className="h-3.5 w-3.5 text-amber-400" />
+              )}
+              {config.application.color_theme === "Light"
+                ? "Dark Mode"
+                : "Light Mode"}
+            </span>
+            <span className="text-[10px] text-slate-400">
+              {config.application.color_theme}
+            </span>
+          </button>
+
+          <div className="rounded-lg border border-adguard-border bg-adguard-bg/70 p-3 text-xs">
+            <div className="flex items-center gap-2 font-medium text-slate-200">
+              <span
+                className={`h-2 w-2 rounded-full transition-colors ${
+                  status.active ? "bg-adguard-emerald" : "bg-rose-500"
+                }`}
+              />
+              {status.service_mode === "RemoteService"
+                ? "adguard-rust-svc"
+                : "Embedded Engine"}
+            </div>
+            <div className="mt-1 text-[11px] text-slate-400">
+              {status.mode} · {status.is_admin ? "Admin" : "User"}
+            </div>
           </div>
         </div>
       </aside>

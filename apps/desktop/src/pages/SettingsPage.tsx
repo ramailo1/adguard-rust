@@ -14,6 +14,7 @@ import {
 import { api } from "../api";
 import { Toggle } from "../components/UiPrimitives";
 import type {
+  ColorTheme,
   EntireSettings,
   FilterEvCertificateMode,
   InterceptionStatus,
@@ -242,7 +243,27 @@ export function SettingsPage({
                 }
               />
             </div>
-            <div className="grid grid-cols-3 gap-3 pt-2">
+            <div className="grid grid-cols-2 gap-3 pt-2 sm:grid-cols-4">
+              <div>
+                <label className="text-slate-400">Color Theme</label>
+                <select
+                  value={config.application.color_theme}
+                  onChange={(e) =>
+                    onUpdateConfig({
+                      ...config,
+                      application: {
+                        ...config.application,
+                        color_theme: e.target.value as ColorTheme,
+                      },
+                    })
+                  }
+                  className="mt-1 w-full rounded-lg border border-adguard-border bg-adguard-bg px-3 py-2 text-xs text-white"
+                >
+                  <option value="Dark">Dark</option>
+                  <option value="Light">Light</option>
+                  <option value="Auto">Auto (System)</option>
+                </select>
+              </div>
               <div>
                 <label className="text-slate-400">Update Channel</label>
                 <select
