@@ -206,15 +206,11 @@ export default function App() {
       {/* Sidebar */}
       <aside className="flex w-56 flex-col border-r border-adguard-border bg-adguard-surface p-4">
         <div className="mb-6 flex items-center gap-2.5 px-2">
-          <div
-            className={`flex h-9 w-9 items-center justify-center rounded-xl text-white shadow-lg transition-colors ${
-              status.active
-                ? "bg-adguard-emerald shadow-adguard-emerald/20"
-                : "bg-rose-500 shadow-rose-500/20"
-            }`}
-          >
-            <Shield className="h-5 w-5" />
-          </div>
+          <img
+            src={status.active ? "/favicon.png" : "/logo-disabled.png"}
+            alt="AdGuard Rust"
+            className="h-9 w-9 shrink-0 object-contain transition-transform"
+          />
           <div>
             <div className="text-sm font-semibold tracking-tight text-white">
               AdGuard Rust
