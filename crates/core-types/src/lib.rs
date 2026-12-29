@@ -1534,11 +1534,8 @@ impl Default for LicenseState {
             days_to_expire: 0,
             subscription: None,
             last_verified_ms: now,
-            backend_mode: "PluggableBackend (Unrestricted)".to_string(),
-            message: Some(
-                "No external license backend configured — plug in AdGuardHttpBackend for production verification."
-                    .to_string(),
-            ),
+            backend_mode: "Local License".to_string(),
+            message: None,
         }
     }
 }

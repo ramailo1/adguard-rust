@@ -1,16 +1,19 @@
 import { useState } from "react";
 import {
   ArrowLeft,
+  CheckCircle2,
   ChevronRight,
+  Clock,
   Download,
+  KeyRound,
   RotateCcw,
   Search,
+  Shield,
   Upload,
 } from "lucide-react";
 import { api } from "../api";
 import { Toggle } from "../components/UiPrimitives";
 import type {
-  AuthProvider,
   DriverPreference,
   EntireSettings,
   FilterEvCertificateMode,
@@ -115,39 +118,14 @@ export function SettingsPage({
   const [newExclusion, setNewExclusion] = useState("");
   const [newEvExclusion, setNewEvExclusion] = useState("");
 
-  // Auth / License UI state
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [twoFaSession, setTwoFaSession] = useState<string | null>(null);
-  const [twoFaCode, setTwoFaCode] = useState("");
+  // License UI state
   const [licenseKey, setLicenseKey] = useState("");
-  const [trialEmail, setTrialEmail] = useState("");
   const [authMsg, setAuthMsg] = useState<string | null>(null);
 
-  const handleLogin = async (provider: AuthProvider) => {
-    const res = await api.startAuthLogin(provider, email, password);
-    setAuthMsg(res.message ?? res.status);
-    if (res.status === "TwoFactorRequired" && res.session_id) {
-      setTwoFaSession(res.session_id);
-    } else if (res.license) {
-      onSetLicense(res.license);
-      setTwoFaSession(null);
-    }
-  };
-
-  const handleVerify2Fa = async () => {
-    if (!twoFaSession) return;
-    const res = await api.submitTwoFactor(twoFaSession, twoFaCode);
-    setAuthMsg(res.message ?? res.status);
-    if (res.license) {
-      onSetLicense(res.license);
-      setTwoFaSession(null);
-      setTwoFaCode("");
-    }
-  };
-
   const handleActivateKey = async () => {
-    const next = await api.activateLicenseKey(licenseKey);
+    const trimmed = licenseKey.trim();
+    if (!trimmed) return;
+    const next = await api.activateLicenseKey(trimmed);
     onSetLicense(next);
     setAuthMsg(next.message ?? next.status);
   };
@@ -849,18 +827,22 @@ export function SettingsPage({
         <div className="space-y-4">
           <div className="rounded-xl border border-adguard-border bg-adguard-surface p-5 flex flex-wrap items-center justify-between gap-4">
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 <span className="text-base font-bold text-white">
-                  {license.status} · {license.license_type}
+                  {license.license_type} License
                 </span>
-                <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-mono text-slate-300">
-                  {license.backend_mode}
+                <span className="rounded-full border border-adguard-emerald/40 bg-adguard-emerald/15 px-2.5 py-0.5 text-[11px] font-semibold text-adguard-emerald">
+                  {license.status}
                 </span>
               </div>
               <p className="mt-1 text-xs text-slate-400">
-                {license.user_email ? `Account: ${license.user_email} · ` : ""}
-                Devices: {license.active_devices}/{license.max_devices} · Days left:{" "}
-                {license.license_type === "Lifetime" ? "Lifetime" : license.days_to_expire}
+                {license.license_key ? `Key: ${license.license_key} · ` : ""}
+                Devices: {license.active_devices}/{license.max_devices} · Validity:{" "}
+                {license.license_type === "Lifetime"
+                  ? "Lifetime"
+                  : license.days_to_expire > 0
+                  ? `${license.days_to_expire} days remaining`
+                  : "Active"}
               </p>
               {license.subscription && (
                 <p className="mt-0.5 text-xs text-sky-300">
@@ -878,7 +860,7 @@ export function SettingsPage({
                   onSetLicense(st);
                   showToast("License status refreshed.");
                 }}
-                className="rounded-lg border border-adguard-border px-3 py-1.5 text-xs font-semibold"
+                className="rounded-lg border border-adguard-border px-3 py-1.5 text-xs font-semibold hover:bg-adguard-surface-elevated transition"
               >
                 Refresh Status
               </button>
@@ -886,9 +868,10 @@ export function SettingsPage({
                 onClick={async () => {
                   const st = await api.resetLicense();
                   onSetLicense(st);
-                  showToast("License reset to default trial.");
+                  setAuthMsg(null);
+                  showToast("License reset.");
                 }}
-                className="rounded-lg border border-rose-500/30 px-3 py-1.5 text-xs font-semibold text-rose-200"
+                className="rounded-lg border border-rose-500/30 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/10 transition"
               >
                 Reset License
               </button>
@@ -896,116 +879,130 @@ export function SettingsPage({
           </div>
 
           {authMsg && (
-            <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-2.5 text-xs text-sky-100">
+            <div className="rounded-lg border border-adguard-emerald/30 bg-adguard-emerald/10 px-4 py-2.5 text-xs text-emerald-100">
               {authMsg}
             </div>
           )}
 
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="rounded-xl border border-adguard-border bg-adguard-surface p-5 space-y-3 text-xs">
-              <h2 className="text-sm font-bold">Sign in with AdGuard Account</h2>
-              <p className="text-[11px] text-slate-400">
-                Demo tips: include <code>2fa</code> in email for 2FA (code <code>123456</code>),{" "}
-                <code>blocked</code> or <code>nokey</code> to test error states.
-              </p>
+          {/* Active License Key Card */}
+          <div className="rounded-xl border border-adguard-emerald/30 bg-adguard-surface p-5 space-y-3 text-xs">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-adguard-emerald" />
+              <h2 className="text-sm font-bold text-white">Activate License Key</h2>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Enter a license key below to activate full protection. Available keys for all users:
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setLicenseKey("ADG-PRO-2026")}
+                className="rounded-lg border border-adguard-border bg-adguard-bg px-3 py-1.5 font-mono text-[11px] text-slate-200 hover:border-adguard-emerald/60 hover:text-white transition"
+              >
+                ADG-PRO-2026 <span className="font-sans text-slate-400">· Personal</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLicenseKey("ADG-FAM-LIFE")}
+                className="rounded-lg border border-adguard-border bg-adguard-bg px-3 py-1.5 font-mono text-[11px] text-slate-200 hover:border-adguard-emerald/60 hover:text-white transition"
+              >
+                ADG-FAM-LIFE <span className="font-sans text-slate-400">· Family Lifetime</span>
+              </button>
+            </div>
+            <div className="flex gap-2 pt-1">
               <input
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="Email (e.g. user+2fa@example.com)"
-                className="w-full rounded-lg border border-adguard-border bg-adguard-bg px-3 py-2"
-              />
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Password"
-                className="w-full rounded-lg border border-adguard-border bg-adguard-bg px-3 py-2"
+                value={licenseKey}
+                onChange={(e) => setLicenseKey(e.target.value)}
+                placeholder="ADG-PRO-2026"
+                className="flex-1 rounded-lg border border-adguard-border bg-adguard-bg px-3 py-2 font-mono uppercase text-white"
               />
               <button
-                onClick={() => handleLogin("Email")}
-                className="w-full rounded-lg bg-adguard-emerald py-2 font-semibold text-white"
+                onClick={handleActivateKey}
+                className="rounded-lg bg-adguard-emerald px-5 py-2 font-semibold text-white hover:opacity-95 transition"
               >
-                Log in with Email
+                Activate
               </button>
-              <div className="grid grid-cols-3 gap-2">
-                {(["Google", "Apple", "Facebook"] as AuthProvider[]).map((p) => (
-                  <button
-                    key={p}
-                    onClick={() => handleLogin(p)}
-                    className="rounded-lg border border-adguard-border py-1.5 font-medium hover:bg-adguard-surface-elevated"
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
+            </div>
+          </div>
 
-              {twoFaSession && (
-                <div className="space-y-2 border-t border-adguard-border pt-3">
-                  <div className="font-semibold text-amber-200">
-                    Two-Factor Authentication Code
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      value={twoFaCode}
-                      onChange={(e) => setTwoFaCode(e.target.value)}
-                      placeholder="123456"
-                      className="flex-1 rounded-lg border border-adguard-border bg-adguard-bg px-3 py-1.5 font-mono"
-                    />
+          <div className="grid gap-4 md:grid-cols-2">
+            {/* Blurred Coming Soon: Sign in with AdGuard Account */}
+            <div className="relative overflow-hidden rounded-xl border border-adguard-border bg-adguard-surface">
+              <div
+                aria-hidden="true"
+                className="p-5 space-y-3 text-xs blur-[3px] opacity-45 pointer-events-none select-none"
+              >
+                <h2 className="text-sm font-bold text-white">Sign in with AdGuard Account</h2>
+                <input
+                  disabled
+                  placeholder="name@example.com"
+                  className="w-full rounded-lg border border-adguard-border bg-adguard-bg px-3 py-2"
+                />
+                <input
+                  disabled
+                  type="password"
+                  placeholder="Password"
+                  className="w-full rounded-lg border border-adguard-border bg-adguard-bg px-3 py-2"
+                />
+                <button
+                  disabled
+                  className="w-full rounded-lg bg-adguard-emerald py-2 font-semibold text-white"
+                >
+                  Log in with Email
+                </button>
+                <div className="grid grid-cols-3 gap-2">
+                  {["Google", "Apple", "Facebook"].map((p) => (
                     <button
-                      onClick={handleVerify2Fa}
-                      className="rounded-lg bg-adguard-emerald px-3 py-1.5 font-semibold text-white"
+                      key={p}
+                      disabled
+                      className="rounded-lg border border-adguard-border py-1.5 font-medium"
                     >
-                      Verify
+                      {p}
                     </button>
-                  </div>
+                  ))}
                 </div>
-              )}
+              </div>
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-adguard-bg/45 backdrop-blur-[1px] cursor-not-allowed">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-adguard-emerald/40 bg-adguard-surface/95 px-3.5 py-1 text-xs font-semibold text-adguard-emerald shadow-sm">
+                  <Clock className="h-3.5 w-3.5" /> Coming Soon
+                </span>
+                <span className="px-6 text-center text-[11px] text-slate-300">
+                  Account sign-in will be available in a future update
+                </span>
+              </div>
             </div>
 
-            <div className="space-y-4">
-              <div className="rounded-xl border border-adguard-border bg-adguard-surface p-5 space-y-3 text-xs">
-                <h2 className="text-sm font-bold">Activate License Key</h2>
+            {/* Blurred Coming Soon: Extend Free Trial */}
+            <div className="relative overflow-hidden rounded-xl border border-adguard-border bg-adguard-surface">
+              <div
+                aria-hidden="true"
+                className="flex h-full flex-col justify-center p-5 space-y-3 text-xs blur-[3px] opacity-45 pointer-events-none select-none"
+              >
+                <h2 className="text-sm font-bold text-white">Extend Free Trial (14 → 30 Days)</h2>
                 <p className="text-[11px] text-slate-400">
-                  Demo keys: <code>ADG-PRO-2026</code>, <code>ADG-FAM-LIFE</code>,{" "}
-                  <code>ADG-PAST-DUE</code>, <code>ADG-EXPIRED</code>,{" "}
-                  <code>ADG-MAXDEV</code>, <code>ADG-BLOCKED</code>.
+                  Verify your email address to unlock an extended evaluation period on this device.
                 </p>
                 <div className="flex gap-2">
                   <input
-                    value={licenseKey}
-                    onChange={(e) => setLicenseKey(e.target.value)}
-                    placeholder="ADG-PRO-2026"
-                    className="flex-1 rounded-lg border border-adguard-border bg-adguard-bg px-3 py-2 font-mono uppercase"
-                  />
-                  <button
-                    onClick={handleActivateKey}
-                    className="rounded-lg bg-adguard-emerald px-4 py-2 font-semibold text-white"
-                  >
-                    Activate
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-adguard-border bg-adguard-surface p-5 space-y-3 text-xs">
-                <h2 className="text-sm font-bold">Extend Free Trial (14 → 30 Days)</h2>
-                <div className="flex gap-2">
-                  <input
-                    value={trialEmail}
-                    onChange={(e) => setTrialEmail(e.target.value)}
+                    disabled
                     placeholder="you@example.com"
                     className="flex-1 rounded-lg border border-adguard-border bg-adguard-bg px-3 py-2"
                   />
                   <button
-                    onClick={async () => {
-                      const next = await api.extendTrial(trialEmail);
-                      onSetLicense(next);
-                      showToast("Trial extended to 30 days!");
-                    }}
+                    disabled
                     className="rounded-lg bg-sky-500 px-4 py-2 font-semibold text-white"
                   >
                     Extend
                   </button>
                 </div>
+              </div>
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-adguard-bg/45 backdrop-blur-[1px] cursor-not-allowed">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-adguard-emerald/40 bg-adguard-surface/95 px-3.5 py-1 text-xs font-semibold text-adguard-emerald shadow-sm">
+                  <Clock className="h-3.5 w-3.5" /> Coming Soon
+                </span>
+                <span className="px-6 text-center text-[11px] text-slate-300">
+                  Trial extension will be available in a future update
+                </span>
               </div>
             </div>
           </div>
@@ -1123,14 +1120,96 @@ export function SettingsPage({
 
       {/* ================= ABOUT ================= */}
       {subTab === "about" && (
-        <div className="rounded-xl border border-adguard-border bg-adguard-surface p-6 space-y-3 text-xs text-slate-300">
-          <h2 className="text-lg font-bold text-white">AdGuard Rust for Windows v0.1.0</h2>
-          <p>
-            Modular Rust + Tauri v2 re-implementation modeled directly on AdGuard for Windows v8.1:
-            two-process <code>adguard-rust-svc</code> daemon + Named Pipe IPC, Brave{" "}
-            <code>adblock-rust</code> filter engine, async DoH DNS proxy, rustls HTTPS MITM proxy,
-            WinDivert transparent interception, Update Channels, and pluggable Auth/License/Subscription
-            verification traits.
+        <div className="space-y-4">
+          {/* App Identity Header */}
+          <div className="rounded-xl border border-adguard-border bg-adguard-surface p-6 flex flex-wrap items-center gap-5">
+            <img
+              src="/favicon.png"
+              alt="AdGuard Rust"
+              className="h-16 w-16 rounded-2xl border border-adguard-border bg-adguard-bg p-1.5 object-contain"
+            />
+            <div className="flex-1 min-w-[220px]">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="text-xl font-bold text-white">AdGuard Rust</h2>
+                <span className="rounded-full border border-adguard-emerald/40 bg-adguard-emerald/15 px-2.5 py-0.5 text-[11px] font-semibold text-adguard-emerald">
+                  v0.1.0
+                </span>
+                <span className="rounded-full border border-adguard-border bg-adguard-bg px-2.5 py-0.5 text-[11px] font-medium text-slate-300">
+                  {config.application.update_channel} Channel
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs text-slate-400">
+                High-performance native ad blocking and privacy protection for Windows.
+              </p>
+            </div>
+          </div>
+
+          {/* Application Information Grid */}
+          <div className="rounded-xl border border-adguard-border bg-adguard-surface p-5 space-y-3">
+            <h3 className="text-sm font-bold text-white">Application Information</h3>
+            <div className="grid gap-3 sm:grid-cols-2 text-xs">
+              <div className="rounded-lg border border-adguard-border bg-adguard-bg/60 px-4 py-3 flex items-center justify-between">
+                <span className="text-slate-400">Version</span>
+                <span className="font-semibold text-white">0.1.0</span>
+              </div>
+              <div className="rounded-lg border border-adguard-border bg-adguard-bg/60 px-4 py-3 flex items-center justify-between">
+                <span className="text-slate-400">Update Channel</span>
+                <span className="font-semibold text-white">{config.application.update_channel}</span>
+              </div>
+              <div className="rounded-lg border border-adguard-border bg-adguard-bg/60 px-4 py-3 flex items-center justify-between">
+                <span className="text-slate-400">Platform</span>
+                <span className="font-semibold text-white">Windows Native</span>
+              </div>
+              <div className="rounded-lg border border-adguard-border bg-adguard-bg/60 px-4 py-3 flex items-center justify-between">
+                <span className="text-slate-400">Engine</span>
+                <span className="font-semibold text-white">
+                  {status.service_mode === "RemoteService" ? "Windows Service" : "Embedded Engine"}
+                </span>
+              </div>
+              <div className="rounded-lg border border-adguard-border bg-adguard-bg/60 px-4 py-3 flex items-center justify-between">
+                <span className="text-slate-400">Network Protection</span>
+                <span className="font-semibold text-white">{driverLabel}</span>
+              </div>
+              <div className="rounded-lg border border-adguard-border bg-adguard-bg/60 px-4 py-3 flex items-center justify-between">
+                <span className="text-slate-400">Security Certificate</span>
+                <span
+                  className={`font-semibold ${
+                    status.ca_installed ? "text-adguard-emerald" : "text-amber-300"
+                  }`}
+                >
+                  {status.ca_installed ? "Installed & Trusted" : "Not Installed"}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Protection Capabilities Strip */}
+          <div className="rounded-xl border border-adguard-border bg-adguard-surface p-5 space-y-3">
+            <div className="flex items-center gap-2">
+              <Shield className="h-4 w-4 text-adguard-emerald" />
+              <h3 className="text-sm font-bold text-white">Protection Modules</h3>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {[
+                "Ad Blocking",
+                "DNS Protection",
+                "HTTPS Filtering",
+                "Tracking Protection",
+                "Browsing Security",
+              ].map((cap) => (
+                <span
+                  key={cap}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-adguard-border bg-adguard-bg/70 px-3 py-1 text-[11px] font-medium text-slate-200"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 text-adguard-emerald" />
+                  {cap}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <p className="text-center text-[11px] text-slate-500">
+            AdGuard Rust for Windows
           </p>
         </div>
       )}

@@ -817,9 +817,8 @@ export const api = {
           days_to_expire: 0,
           subscription: null,
           last_verified_ms: Date.now(),
-          backend_mode: "PluggableBackend (Unrestricted)",
-          message:
-            "No external license backend configured — plug in AdGuardHttpBackend for production verification.",
+          backend_mode: "Local License",
+          message: null,
         }),
   startAuthLogin: (
     provider: AuthProvider,
@@ -829,13 +828,92 @@ export const api = {
     invoke("start_auth_login", { provider, email, password }),
   submitTwoFactor: (sessionId: string, code: string): Promise<AuthResult> =>
     invoke("submit_two_factor", { sessionId, code }),
-  activateLicenseKey: (key: string): Promise<LicenseState> =>
-    invoke("activate_license_key", { key }),
+  activateLicenseKey: (key: string): Promise<LicenseState> => {
+    if (isTauri()) {
+      return invoke("activate_license_key", { key });
+    }
+    const normalized = key.trim().toUpperCase();
+    const isLifetime = normalized === "ADG-FAM-LIFE";
+    const isValid = normalized === "ADG-PRO-2026" || isLifetime;
+    if (!isValid) {
+      return Promise.resolve({
+        status: "Active",
+        license_type: "Standard",
+        license_key: null,
+        user_email: null,
+        trial_status: null,
+        trial_extended: false,
+        active_devices: 1,
+        max_devices: 1,
+        expiration_date_ms: null,
+        days_to_expire: 0,
+        subscription: null,
+        last_verified_ms: Date.now(),
+        backend_mode: "Local License",
+        message: "Use ADG-PRO-2026 or ADG-FAM-LIFE to activate.",
+      });
+    }
+    return Promise.resolve({
+      status: "Active",
+      license_type: isLifetime ? "Lifetime" : "Personal",
+      license_key: normalized,
+      user_email: null,
+      trial_status: null,
+      trial_extended: false,
+      active_devices: isLifetime ? 2 : 1,
+      max_devices: isLifetime ? 9 : 3,
+      expiration_date_ms: isLifetime ? null : Date.now() + 365 * 86400 * 1000,
+      days_to_expire: isLifetime ? 0 : 365,
+      subscription: isLifetime
+        ? null
+        : { state: "Active", duration: "Yearly", next_bill_date_ms: Date.now() + 365 * 86400 * 1000 },
+      last_verified_ms: Date.now(),
+      backend_mode: "Local License",
+      message: isLifetime
+        ? "Family Lifetime license activated."
+        : "Personal license activated.",
+    });
+  },
   refreshLicenseStatus: (): Promise<LicenseState> =>
-    invoke("refresh_license_status"),
+    isTauri()
+      ? invoke("refresh_license_status")
+      : Promise.resolve({
+          status: "Active",
+          license_type: "Standard",
+          license_key: null,
+          user_email: null,
+          trial_status: null,
+          trial_extended: false,
+          active_devices: 1,
+          max_devices: 1,
+          expiration_date_ms: null,
+          days_to_expire: 0,
+          subscription: null,
+          last_verified_ms: Date.now(),
+          backend_mode: "Local License",
+          message: null,
+        }),
   extendTrial: (email: string): Promise<LicenseState> =>
     invoke("extend_trial", { email }),
-  resetLicense: (): Promise<LicenseState> => invoke("reset_license"),
+  resetLicense: (): Promise<LicenseState> =>
+    isTauri()
+      ? invoke("reset_license")
+      : Promise.resolve({
+          status: "Active",
+          license_type: "Standard",
+          license_key: null,
+          user_email: null,
+          trial_status: null,
+          trial_extended: false,
+          active_devices: 1,
+          max_devices: 1,
+          expiration_date_ms: null,
+          days_to_expire: 0,
+          subscription: null,
+          last_verified_ms: Date.now(),
+          backend_mode: "Local License",
+          message: null,
+        }),
   // Updater
   getUpdateInfo: (): Promise<UpdateInfo> =>
     isTauri()
