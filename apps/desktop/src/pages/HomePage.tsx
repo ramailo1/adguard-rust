@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   ShieldOff,
 } from "lucide-react";
-import { Toggle, formatBytes, formatUptime } from "../components/UiPrimitives";
+import { formatUptime } from "../components/UiPrimitives";
 import type {
   EntireSettings,
   InterceptionStatus,
@@ -284,121 +284,125 @@ export function HomePage({
         </div>
       )}
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
-        {[
-          {
-            label: "Blocked Ads",
-            value: stats.ads_blocked.toLocaleString(),
-            accent: "text-adguard-emerald",
-          },
-          {
-            label: "Blocked Trackers",
-            value: stats.trackers_blocked.toLocaleString(),
-            accent: "text-sky-400",
-          },
-          {
-            label: "Blocked Threats",
-            value: stats.threats_blocked.toLocaleString(),
-            accent: "text-rose-400",
-          },
-          {
-            label: "DNS Blocked",
-            value: stats.dns_blocked.toLocaleString(),
-            accent: "text-violet-400",
-          },
-          {
-            label: "Data Saved",
-            value: formatBytes(stats.bytes_saved),
-            accent: "text-amber-400",
-          },
-        ].map((kpi) => (
-          <div
-            key={kpi.label}
-            className="rounded-xl border border-adguard-border bg-adguard-surface p-4"
-          >
-            <div className="text-xs font-medium text-slate-400">{kpi.label}</div>
-            <div className={`mt-2 text-2xl font-bold ${kpi.accent}`}>
-              {kpi.value}
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* Quick Modules */}
-      <div className="grid gap-3 md:grid-cols-2">
-        {[
-          {
-            title: "Ad Blocking",
-            desc: `${
-              config.adblocking.filter_lists.filter((f) => f.enabled).length
-            } filters enabled · Basic & Windows OS ads`,
-            checked: config.adblocking.enabled,
-            onChange: (v: boolean) =>
-              onUpdateConfig({
-                ...config,
-                adblocking: { ...config.adblocking, enabled: v },
-              }),
-            icon: Shield,
-          },
-          {
-            title: "Tracking Protection",
-            desc: `Level: ${config.tracking.level} · Stealth Mode & Anti-DPI`,
-            checked: config.tracking.enabled,
-            onChange: (v: boolean) =>
-              onUpdateConfig({
-                ...config,
-                tracking: { ...config.tracking, enabled: v },
-              }),
-            icon: EyeOff,
-          },
-          {
-            title: "DNS Protection",
-            desc: `Encrypted DNS on 127.0.0.1:${config.dns.dns_port}`,
-            checked: config.dns.enabled,
-            onChange: (v: boolean) =>
-              onUpdateConfig({ ...config, dns: { ...config.dns, enabled: v } }),
-            icon: Globe,
-          },
-          {
-            title: "Browsing Security",
-            desc: "Blocks malicious and phishing websites",
-            checked: config.browsing_security.enabled,
-            onChange: (v: boolean) =>
-              onUpdateConfig({
-                ...config,
-                browsing_security: { ...config.browsing_security, enabled: v },
-              }),
-            icon: ShieldAlert,
-          },
-          {
-            title: "HTTPS Filtering",
-            desc: "Inspects encrypted TLS traffic using local Root CA",
-            checked: config.network.https_filtering_enabled,
-            onChange: (v: boolean) =>
-              onUpdateConfig({
-                ...config,
-                network: { ...config.network, https_filtering_enabled: v },
-              }),
-            icon: Lock,
-          },
-        ].map(({ title, desc, checked, onChange, icon: Icon }) => (
-          <div
-            key={title}
-            className="flex items-center justify-between gap-4 rounded-xl border border-adguard-border bg-adguard-surface p-4"
-          >
-            <div className="flex items-start gap-3">
-              <div className="rounded-lg bg-adguard-emerald-soft p-2 text-adguard-emerald">
-                <Icon className="h-4 w-4" />
+      {/* Quick Module Icon Tiles (Click to Toggle Active / Inactive) */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Quick Modules
+          </h2>
+          <span className="text-[11px] text-slate-500">
+            Click an icon to enable or disable
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5">
+          {[
+            {
+              title: "Ad Blocking",
+              desc: `${
+                config.adblocking.filter_lists.filter((f) => f.enabled).length
+              } filters enabled · Basic & Windows OS ads`,
+              checked: config.adblocking.enabled,
+              onChange: (v: boolean) =>
+                onUpdateConfig({
+                  ...config,
+                  adblocking: { ...config.adblocking, enabled: v },
+                }),
+              icon: Shield,
+            },
+            {
+              title: "Tracking",
+              desc: `Level: ${config.tracking.level} · Stealth Mode & Anti-DPI`,
+              checked: config.tracking.enabled,
+              onChange: (v: boolean) =>
+                onUpdateConfig({
+                  ...config,
+                  tracking: { ...config.tracking, enabled: v },
+                }),
+              icon: EyeOff,
+            },
+            {
+              title: "DNS",
+              desc: `Encrypted DNS on 127.0.0.1:${config.dns.dns_port}`,
+              checked: config.dns.enabled,
+              onChange: (v: boolean) =>
+                onUpdateConfig({
+                  ...config,
+                  dns: { ...config.dns, enabled: v },
+                }),
+              icon: Globe,
+            },
+            {
+              title: "Security",
+              desc: "Blocks malicious and phishing websites",
+              checked: config.browsing_security.enabled,
+              onChange: (v: boolean) =>
+                onUpdateConfig({
+                  ...config,
+                  browsing_security: {
+                    ...config.browsing_security,
+                    enabled: v,
+                  },
+                }),
+              icon: ShieldAlert,
+            },
+            {
+              title: "HTTPS",
+              desc: "Inspects encrypted TLS traffic using local Root CA",
+              checked: config.network.https_filtering_enabled,
+              onChange: (v: boolean) =>
+                onUpdateConfig({
+                  ...config,
+                  network: {
+                    ...config.network,
+                    https_filtering_enabled: v,
+                  },
+                }),
+              icon: Lock,
+            },
+          ].map(({ title, desc, checked, onChange, icon: Icon }) => (
+            <button
+              key={title}
+              type="button"
+              aria-pressed={checked}
+              title={desc}
+              onClick={() => onChange(!checked)}
+              className={`group flex flex-col items-center justify-center gap-3 rounded-2xl border p-5 text-center transition-all ${
+                checked
+                  ? "border-adguard-emerald/50 bg-adguard-emerald/10 shadow-[0_0_24px_rgba(103,178,121,0.12)] hover:border-adguard-emerald/75 hover:bg-adguard-emerald/15"
+                  : "border-adguard-border bg-adguard-surface/60 hover:border-slate-600 hover:bg-adguard-surface"
+              }`}
+            >
+              <div
+                className={`flex h-12 w-12 items-center justify-center rounded-xl transition-all ${
+                  checked
+                    ? "bg-adguard-emerald/20 text-adguard-emerald shadow-[0_0_16px_rgba(103,178,121,0.25)]"
+                    : "bg-slate-800/80 text-slate-500 group-hover:text-slate-300"
+                }`}
+              >
+                <Icon className="h-6 w-6" />
               </div>
-              <div>
-                <div className="text-sm font-semibold text-white">{title}</div>
-                <div className="mt-0.5 text-xs text-slate-400">{desc}</div>
+              <div className="space-y-1">
+                <div
+                  className={`text-sm font-semibold transition-colors ${
+                    checked ? "text-white" : "text-slate-400 group-hover:text-slate-200"
+                  }`}
+                >
+                  {title}
+                </div>
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-medium">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      checked ? "bg-adguard-emerald" : "bg-slate-600"
+                    }`}
+                  />
+                  <span className={checked ? "text-adguard-emerald" : "text-slate-500"}>
+                    {checked ? "Active" : "Inactive"}
+                  </span>
+                </div>
               </div>
-            </div>
-            <Toggle checked={checked} onChange={onChange} />
-          </div>
-        ))}
+            </button>
+          ))}
+        </div>
       </div>
     </div>
   );
