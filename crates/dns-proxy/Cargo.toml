@@ -1,0 +1,16 @@
+[package]
+name = "dns-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-types.workspace = true
+filter-engine.workspace = true
+tokio.workspace = true
+hickory-proto.workspace = true
+reqwest.workspace = true
+dashmap.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
