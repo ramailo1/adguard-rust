@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Download, RefreshCw } from "lucide-react";
+import { CheckCircle2, Download, Filter, Package, Puzzle, RefreshCw } from "lucide-react";
 import { api } from "../api";
 import type {
   EntireSettings,
@@ -29,14 +29,19 @@ export function UpdatesPage({
 }) {
   const [busy, setBusy] = useState(false);
 
-  const checkChannel = async (channel: UpdateChannel) => {
+  const checkAll = async (channel: UpdateChannel = config.application.update_channel) => {
     setBusy(true);
     try {
-      onUpdateConfig({
-        ...config,
-        application: { ...config.application, update_channel: channel },
-      });
-      const res = await api.checkForUpdates(channel);
+      if (channel !== config.application.update_channel) {
+        onUpdateConfig({
+          ...config,
+          application: { ...config.application, update_channel: channel },
+        });
+      }
+      const [res] = await Promise.all([
+        api.checkForUpdates(channel),
+        Promise.resolve(onUpdateFilters()),
+      ]);
       onSetUpdateInfo(res);
     } finally {
       setBusy(false);
@@ -59,16 +64,77 @@ export function UpdatesPage({
     showToast(`Updated to ${res.current_version}!`);
   };
 
+  const isBusy = busy || updatingFilters;
+
+  const filterResults = entityResults.filter((r) => r.entity_type === "Filter");
+  const extensionResults = entityResults.filter((r) => r.entity_type === "Extension");
+
+  const filtersUpdated = filterResults.filter(
+    (r) => r.status === "SuccessfullyUpdated"
+  ).length;
+  const filtersUpToDate = filterResults.filter(
+    (r) => r.status === "UpToDate"
+  ).length;
+  const filtersFailed = filterResults.filter(
+    (r) => r.status === "FailedToUpdate" || r.status === "FailedToCheck"
+  ).length;
+
+  const extUpdated = extensionResults.filter(
+    (r) => r.status === "SuccessfullyUpdated"
+  ).length;
+
+  const enabledFiltersCount =
+    config.adblocking.filter_lists.filter((f) => f.enabled).length +
+    config.adblocking.regional_filters.filter((f) => f.enabled).length;
+  const enabledExtensionsCount = config.extensions.extensions.filter(
+    (e) => e.enabled
+  ).length;
+
+  const appStatusLabel =
+    updateInfo.state === "Available"
+      ? `v${updateInfo.available_version} available`
+      : updateInfo.state === "Downloading"
+      ? `Downloading ${updateInfo.progress_pct}%`
+      : updateInfo.state === "ReadyToUpdate"
+      ? "Ready to install"
+      : updateInfo.state === "Checking" || isBusy
+      ? "Checking..."
+      : "Up to date";
+
+  const filtersValueLabel = isBusy
+    ? "Updating..."
+    : filterResults.length > 0
+    ? `${filtersUpdated} updated`
+    : `${enabledFiltersCount} active`;
+
+  const filtersSubLabel =
+    filterResults.length > 0
+      ? filtersFailed > 0
+        ? `${filtersUpToDate} up to date · ${filtersFailed} failed`
+        : `${filtersUpToDate} up to date`
+      : "Not checked yet";
+
+  const extensionsValueLabel = isBusy
+    ? "Checking..."
+    : extensionResults.length > 0
+    ? `${extUpdated} updated`
+    : entityResults.length > 0
+    ? "0 updated"
+    : `${enabledExtensionsCount} active`;
+
+  const extensionsSubLabel =
+    entityResults.length > 0 ? "Up to date" : "Not checked yet";
+
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       <div>
-        <h1 className="text-xl font-bold">Updates & Channels</h1>
+        <h1 className="text-xl font-bold text-white">Updates</h1>
         <p className="text-xs text-slate-400">
-          Switch between Release, Beta, and Nightly channels and update filters/databases.
+          Check for application, filter, and extension updates in one click.
         </p>
       </div>
 
-      {/* Channel selector */}
+      {/* Update Channel Selector */}
       <div className="grid gap-3 md:grid-cols-3">
         {(
           [
@@ -79,8 +145,10 @@ export function UpdatesPage({
         ).map(([ch, desc]) => (
           <button
             key={ch}
-            onClick={() => checkChannel(ch)}
-            className={`rounded-xl border p-4 text-left transition ${
+            type="button"
+            onClick={() => checkAll(ch)}
+            disabled={isBusy}
+            className={`rounded-xl border p-4 text-left transition disabled:opacity-60 ${
               config.application.update_channel === ch
                 ? "border-adguard-emerald bg-adguard-emerald-soft"
                 : "border-adguard-border bg-adguard-surface hover:border-slate-500"
@@ -92,45 +160,102 @@ export function UpdatesPage({
         ))}
       </div>
 
-      {/* App Update Status Card */}
-      <div className="rounded-xl border border-adguard-border bg-adguard-surface p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Unified One-Click Update Card */}
+      <div className="rounded-2xl border border-adguard-border bg-adguard-surface p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <div className="text-sm font-bold text-white">
-              Current version: {updateInfo.current_version} ({updateInfo.channel})
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-base font-bold text-white">
+                AdGuard Rust v{updateInfo.current_version}
+              </h2>
+              <span className="rounded-full border border-adguard-border bg-adguard-bg px-2.5 py-0.5 text-[11px] font-medium text-slate-300">
+                {updateInfo.channel} Channel
+              </span>
             </div>
-            <div className="mt-0.5 text-xs text-slate-400">
-              State: <span className="font-mono text-adguard-emerald">{updateInfo.state}</span>
-              {updateInfo.version_title ? ` · ${updateInfo.version_title}` : ""}
-            </div>
+            <p className="mt-1 text-xs text-slate-400">
+              {updateInfo.error
+                ? updateInfo.error
+                : updateInfo.last_checked_ms
+                ? `Last checked ${new Date(updateInfo.last_checked_ms).toLocaleTimeString()}`
+                : "Click Check for Updates to scan app, filters, and extensions."}
+            </p>
           </div>
-          <div className="flex gap-2">
+
+          <div className="flex flex-wrap gap-2">
             <button
-              onClick={() => checkChannel(config.application.update_channel)}
-              disabled={busy}
-              className="flex items-center gap-1.5 rounded-lg border border-adguard-border px-3 py-1.5 text-xs font-semibold text-slate-200"
+              type="button"
+              onClick={() => checkAll()}
+              disabled={isBusy}
+              className="flex items-center gap-2 rounded-xl bg-adguard-emerald px-4 py-2 text-xs font-semibold text-white transition hover:bg-adguard-emerald-hover disabled:opacity-60"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
-              Check Now
+              <RefreshCw className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`} />
+              {isBusy ? "Checking..." : "Check for Updates"}
             </button>
             {updateInfo.state === "Available" && (
               <button
+                type="button"
                 onClick={handleDownload}
-                disabled={busy}
-                className="flex items-center gap-1.5 rounded-lg bg-adguard-emerald px-3 py-1.5 text-xs font-semibold text-white"
+                disabled={isBusy}
+                className="flex items-center gap-1.5 rounded-xl border border-adguard-emerald/40 bg-adguard-emerald-soft px-4 py-2 text-xs font-semibold text-adguard-emerald"
               >
                 <Download className="h-3.5 w-3.5" />
-                Download {updateInfo.available_version}
+                Download v{updateInfo.available_version}
               </button>
             )}
             {updateInfo.state === "ReadyToUpdate" && (
               <button
+                type="button"
                 onClick={handleApply}
-                className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white"
+                className="flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-white"
               >
-                Apply Update
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Install Update
               </button>
             )}
+          </div>
+        </div>
+
+        {/* Summary Counters (no long filter list) */}
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-adguard-border bg-adguard-bg/60 p-4">
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <Package className="h-4 w-4 text-adguard-emerald" />
+              App Update
+            </div>
+            <div className="mt-2 text-base font-bold text-white">
+              {appStatusLabel}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-400">
+              {updateInfo.available_version
+                ? `Channel: ${updateInfo.channel}`
+                : `Version ${updateInfo.current_version}`}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-adguard-border bg-adguard-bg/60 p-4">
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <Filter className="h-4 w-4 text-sky-400" />
+              Filters
+            </div>
+            <div className="mt-2 text-base font-bold text-white">
+              {filtersValueLabel}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-400">
+              {filtersSubLabel}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-adguard-border bg-adguard-bg/60 p-4">
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <Puzzle className="h-4 w-4 text-violet-400" />
+              Extensions
+            </div>
+            <div className="mt-2 text-base font-bold text-white">
+              {extensionsValueLabel}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-400">
+              {extensionsSubLabel}
+            </div>
           </div>
         </div>
 
@@ -143,46 +268,10 @@ export function UpdatesPage({
           </div>
         )}
 
-        {updateInfo.release_notes && (
-          <pre className="whitespace-pre-wrap rounded-lg bg-adguard-bg p-3 text-xs text-slate-300">
+        {updateInfo.release_notes && updateInfo.available_version && (
+          <pre className="whitespace-pre-wrap rounded-lg border border-adguard-border bg-adguard-bg/60 p-3 text-xs text-slate-300">
             {updateInfo.release_notes}
           </pre>
-        )}
-      </div>
-
-      {/* Filters & Entities */}
-      <div className="rounded-xl border border-adguard-border bg-adguard-surface p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-bold">Filters, Extensions & Threat Databases</h2>
-            <p className="text-xs text-slate-400">
-              Update all enabled AdGuard filter lists and databases.
-            </p>
-          </div>
-          <button
-            onClick={onUpdateFilters}
-            disabled={updatingFilters}
-            className="flex items-center gap-1.5 rounded-lg bg-adguard-emerald px-3 py-1.5 text-xs font-semibold text-white"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${updatingFilters ? "animate-spin" : ""}`} />
-            Update Entities
-          </button>
-        </div>
-
-        {entityResults.length > 0 && (
-          <div className="divide-y divide-adguard-border/60 rounded-lg border border-adguard-border bg-adguard-bg/50 text-xs">
-            {entityResults.map((r) => (
-              <div key={r.name} className="flex items-center justify-between px-4 py-2.5">
-                <div>
-                  <span className="font-medium text-white">{r.name}</span>
-                  <span className="ml-2 text-[10px] text-slate-500">{r.entity_type}</span>
-                </div>
-                <span className="font-mono text-[11px] text-adguard-emerald">
-                  {r.status} {r.version ? `(${r.version})` : ""}
-                </span>
-              </div>
-            ))}
-          </div>
         )}
       </div>
     </div>
