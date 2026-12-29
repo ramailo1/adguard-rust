@@ -1,0 +1,18 @@
+[package]
+name = "service-bin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "adguard-rust-svc"
+path = "src/main.rs"
+
+[dependencies]
+core-daemon.workspace = true
+core-types.workspace = true
+ipc.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true

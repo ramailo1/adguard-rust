@@ -1,0 +1,12 @@
+/target/
+/dist-release/
+apps/desktop/node_modules/
+apps/desktop/dist/
+apps/desktop/src-tauri/target/
+**/*.rs.bk
+*.pdb
+*.log
+.env
+.env.local
+.DS_Store
+Thumbs.db
