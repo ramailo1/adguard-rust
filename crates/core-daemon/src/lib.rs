@@ -3,8 +3,8 @@ use core_types::{
     default_dns_servers, now_ms, AuthProvider, AuthResult, DnsServerConfig, EntireSettings,
     EntityType, EntityUpdateResult, EntityUpdateStatus, FilterListConfig, FilterLogEntry,
     InterceptionMode, InterceptionStatus, IpcRequest, IpcResponse, LicenseState, LogAction,
-    ProtectionState, ProtectionStats, ServiceMode, StatBucket, StatisticsBreakdown,
-    StatisticsPeriod, UpdateChannel, UpdateInfo,
+    ProtectionState, ProtectionStats, ProxySettingsType, ProxyType, ServiceMode, StatBucket,
+    StatisticsBreakdown, StatisticsPeriod, UpdateChannel, UpdateInfo,
 };
 use dashmap::{DashMap, DashSet};
 use dns_proxy::DnsProxy;
@@ -14,11 +14,12 @@ use http_proxy::{
     CA_COMMON_NAME,
 };
 use parking_lot::{Mutex, RwLock};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, watch};
@@ -30,6 +31,19 @@ use windows_net::{
 };
 
 const MAX_LOG_ENTRIES: usize = 2000;
+const STATS_STATE_FILE: &str = "stats_state.json";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PersistedStatsState {
+    ads_blocked: u64,
+    trackers_blocked: u64,
+    threats_blocked: u64,
+    dns_blocked: u64,
+    dns_total: u64,
+    total_requests: u64,
+    bytes_saved: u64,
+    logs: Vec<FilterLogEntry>,
+}
 
 /// Resolves `%LOCALAPPDATA%\AdGuardRust` (or fallback dir on non-Windows).
 pub fn app_data_dir() -> PathBuf {
@@ -56,6 +70,9 @@ pub struct CoreDaemon {
     nat_table: NatTable,
     bypass_ports: BypassPorts,
     logs: Arc<Mutex<VecDeque<FilterLogEntry>>>,
+    persisted_dns_blocked: Arc<AtomicU64>,
+    persisted_dns_total: Arc<AtomicU64>,
+    log_flush_counter: Arc<AtomicU64>,
     log_tx: broadcast::Sender<FilterLogEntry>,
     status: RwLock<InterceptionStatus>,
     started_at: Instant,
@@ -99,6 +116,28 @@ impl CoreDaemon {
             .block_exe_downloads
             .store(config.parental_control.block_exe_downloads, Ordering::Relaxed);
 
+        let persisted = load_stats_state(&data_dir);
+        proxy_state
+            .ads_blocked
+            .store(persisted.ads_blocked, Ordering::Relaxed);
+        proxy_state
+            .trackers_blocked
+            .store(persisted.trackers_blocked, Ordering::Relaxed);
+        proxy_state
+            .threats_blocked
+            .store(persisted.threats_blocked, Ordering::Relaxed);
+        proxy_state
+            .total_requests
+            .store(persisted.total_requests, Ordering::Relaxed);
+        proxy_state
+            .bytes_saved
+            .store(persisted.bytes_saved, Ordering::Relaxed);
+
+        let mut initial_logs = VecDeque::with_capacity(MAX_LOG_ENTRIES);
+        for entry in persisted.logs.into_iter().take(MAX_LOG_ENTRIES) {
+            initial_logs.push_back(entry);
+        }
+
         let (log_tx, _) = broadcast::channel(512);
         let status = InterceptionStatus {
             active: false,
@@ -123,7 +162,10 @@ impl CoreDaemon {
             updater,
             nat_table: Arc::new(DashMap::new()),
             bypass_ports: Arc::new(DashSet::new()),
-            logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_ENTRIES))),
+            logs: Arc::new(Mutex::new(initial_logs)),
+            persisted_dns_blocked: Arc::new(AtomicU64::new(persisted.dns_blocked)),
+            persisted_dns_total: Arc::new(AtomicU64::new(persisted.dns_total)),
+            log_flush_counter: Arc::new(AtomicU64::new(0)),
             log_tx,
             status: RwLock::new(status),
             started_at: Instant::now(),
@@ -155,13 +197,13 @@ impl CoreDaemon {
     }
 
     pub fn get_stats(&self) -> ProtectionStats {
-        let dns_blocked = self
+        let live_dns_blocked = self
             .dns_state
             .read()
             .as_ref()
             .map(|d| d.dns_blocked.load(Ordering::Relaxed))
             .unwrap_or(0);
-        let dns_total = self
+        let live_dns_total = self
             .dns_state
             .read()
             .as_ref()
@@ -172,8 +214,10 @@ impl CoreDaemon {
             ads_blocked: self.proxy_state.ads_blocked.load(Ordering::Relaxed),
             trackers_blocked: self.proxy_state.trackers_blocked.load(Ordering::Relaxed),
             threats_blocked: self.proxy_state.threats_blocked.load(Ordering::Relaxed),
-            dns_blocked,
-            total_requests: self.proxy_state.total_requests.load(Ordering::Relaxed) + dns_total,
+            dns_blocked: self.persisted_dns_blocked.load(Ordering::Relaxed) + live_dns_blocked,
+            total_requests: self.proxy_state.total_requests.load(Ordering::Relaxed)
+                + self.persisted_dns_total.load(Ordering::Relaxed)
+                + live_dns_total,
             bytes_saved: self.proxy_state.bytes_saved.load(Ordering::Relaxed),
             uptime_secs: self.started_at.elapsed().as_secs(),
         }
@@ -234,6 +278,34 @@ impl CoreDaemon {
 
     pub fn clear_logs(&self) {
         self.logs.lock().clear();
+        self.persist_stats_state();
+    }
+
+    pub fn persist_stats_state(&self) {
+        let live_dns_blocked = self
+            .dns_state
+            .read()
+            .as_ref()
+            .map(|d| d.dns_blocked.load(Ordering::Relaxed))
+            .unwrap_or(0);
+        let live_dns_total = self
+            .dns_state
+            .read()
+            .as_ref()
+            .map(|d| d.total_queries.load(Ordering::Relaxed))
+            .unwrap_or(0);
+
+        let snapshot = PersistedStatsState {
+            ads_blocked: self.proxy_state.ads_blocked.load(Ordering::Relaxed),
+            trackers_blocked: self.proxy_state.trackers_blocked.load(Ordering::Relaxed),
+            threats_blocked: self.proxy_state.threats_blocked.load(Ordering::Relaxed),
+            dns_blocked: self.persisted_dns_blocked.load(Ordering::Relaxed) + live_dns_blocked,
+            dns_total: self.persisted_dns_total.load(Ordering::Relaxed) + live_dns_total,
+            total_requests: self.proxy_state.total_requests.load(Ordering::Relaxed),
+            bytes_saved: self.proxy_state.bytes_saved.load(Ordering::Relaxed),
+            logs: self.logs.lock().iter().cloned().collect(),
+        };
+        save_stats_state(&self.data_dir, &snapshot);
     }
 
     pub fn ca_cert_path(&self) -> PathBuf {
@@ -329,12 +401,32 @@ impl CoreDaemon {
         *self.shutdown_tx.lock() = Some(shutdown_tx);
 
         let logs_ref = self.logs.clone();
+        let flush_data_dir = self.data_dir.clone();
+        let flush_proxy = self.proxy_state.clone();
+        let flush_dns_b = self.persisted_dns_blocked.clone();
+        let flush_dns_t = self.persisted_dns_total.clone();
+        let flush_counter = self.log_flush_counter.clone();
         let sink: Arc<dyn Fn(FilterLogEntry) + Send + Sync> = Arc::new(move |entry| {
             let mut q = logs_ref.lock();
             if q.len() >= MAX_LOG_ENTRIES {
                 q.pop_front();
             }
             q.push_back(entry);
+            let count = flush_counter.fetch_add(1, Ordering::Relaxed) + 1;
+            if count % 25 == 0 {
+                let snapshot = PersistedStatsState {
+                    ads_blocked: flush_proxy.ads_blocked.load(Ordering::Relaxed),
+                    trackers_blocked: flush_proxy.trackers_blocked.load(Ordering::Relaxed),
+                    threats_blocked: flush_proxy.threats_blocked.load(Ordering::Relaxed),
+                    dns_blocked: flush_dns_b.load(Ordering::Relaxed),
+                    dns_total: flush_dns_t.load(Ordering::Relaxed),
+                    total_requests: flush_proxy.total_requests.load(Ordering::Relaxed),
+                    bytes_saved: flush_proxy.bytes_saved.load(Ordering::Relaxed),
+                    logs: q.iter().cloned().collect(),
+                };
+                drop(q);
+                save_stats_state(&flush_data_dir, &snapshot);
+            }
         });
 
         // 1. DNS Proxy.
@@ -438,6 +530,15 @@ impl CoreDaemon {
         }
         self.sys_proxy.disable();
 
+        // Fold live DNS counters into persisted totals before clearing dns_state.
+        if let Some(dns) = self.dns_state.write().take() {
+            self.persisted_dns_blocked
+                .fetch_add(dns.dns_blocked.load(Ordering::Relaxed), Ordering::Relaxed);
+            self.persisted_dns_total
+                .fetch_add(dns.total_queries.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        self.persist_stats_state();
+
         {
             let mut st = self.status.write();
             st.active = false;
@@ -532,9 +633,7 @@ impl CoreDaemon {
                 if target_url.is_empty() {
                     anyhow::bail!("Provide a filter URL or select a local filter file.");
                 }
-                let client = reqwest::Client::builder()
-                    .timeout(Duration::from_secs(20))
-                    .build()?;
+                let client = build_outbound_http_client(&self.get_config(), 20)?;
                 let resp = client.get(target_url).send().await?;
                 if !resp.status().is_success() {
                     anyhow::bail!("Failed to download filter list (HTTP {})", resp.status());
@@ -639,9 +738,7 @@ impl CoreDaemon {
     }
 
     pub async fn update_filters(&self) -> anyhow::Result<(EntireSettings, Vec<EntityUpdateResult>)> {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()?;
+        let client = build_outbound_http_client(&self.get_config(), 30)?;
 
         let lists_snapshot = self.config.read().adblocking.filter_lists.clone();
         let filters_dir = self.data_dir.join("filters");
@@ -1045,6 +1142,58 @@ fn compile_enabled_userscripts(cfg: &EntireSettings) -> Vec<CompiledUserscript> 
         .collect()
 }
 
+/// Builds a `reqwest::Client` honoring the configured outbound proxy settings
+/// (`NoProxy`, `SystemDefault`, or `Manual` HTTP/HTTPS/SOCKS5 with optional Basic auth).
+pub fn build_outbound_http_client(
+    cfg: &EntireSettings,
+    timeout_secs: u64,
+) -> anyhow::Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs));
+    match cfg.network.outbound_proxy_mode {
+        ProxySettingsType::NoProxy => {
+            builder = builder.no_proxy();
+        }
+        ProxySettingsType::SystemDefault => {
+            // Default reqwest behavior respects system HTTP(S)_PROXY settings.
+        }
+        ProxySettingsType::Manual => {
+            let mp = &cfg.network.manual_proxy;
+            let host = mp.host.trim();
+            if !host.is_empty() {
+                let scheme = match mp.proxy_type {
+                    ProxyType::Http => "http",
+                    ProxyType::Https => "https",
+                    ProxyType::Socks5 => "socks5",
+                };
+                let url = format!("{scheme}://{host}:{}", mp.port);
+                let mut proxy = reqwest::Proxy::all(&url)?;
+                if !mp.username.trim().is_empty() {
+                    proxy = proxy.basic_auth(mp.username.trim(), &mp.password);
+                }
+                builder = builder.proxy(proxy);
+            }
+        }
+    }
+    Ok(builder.build()?)
+}
+
+fn load_stats_state(data_dir: &PathBuf) -> PersistedStatsState {
+    let path = data_dir.join(STATS_STATE_FILE);
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(st) = serde_json::from_str::<PersistedStatsState>(&raw) {
+            return st;
+        }
+    }
+    PersistedStatsState::default()
+}
+
+fn save_stats_state(data_dir: &PathBuf, state: &PersistedStatsState) {
+    let path = data_dir.join(STATS_STATE_FILE);
+    if let Ok(json) = serde_json::to_string(state) {
+        let _ = fs::write(path, json);
+    }
+}
+
 fn load_config(data_dir: &PathBuf) -> EntireSettings {
     let path = data_dir.join("config.json");
     if let Ok(raw) = fs::read_to_string(&path) {
@@ -1192,5 +1341,72 @@ mod tests {
         assert!(exported.contains("\"schema_version\": 8"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn stats_and_logs_persist_across_daemon_restarts() {
+        let tmp = std::env::temp_dir().join(format!("adguard-rust-stats-persist-{}", now_ms()));
+        {
+            let daemon = CoreDaemon::with_data_dir(tmp.clone()).unwrap();
+            daemon.proxy_state.ads_blocked.fetch_add(7, Ordering::Relaxed);
+            daemon.proxy_state.total_requests.fetch_add(12, Ordering::Relaxed);
+            daemon.persisted_dns_blocked.fetch_add(3, Ordering::Relaxed);
+            daemon.persisted_dns_total.fetch_add(5, Ordering::Relaxed);
+            daemon.logs.lock().push_back(FilterLogEntry {
+                id: 1,
+                timestamp_ms: now_ms(),
+                protocol: core_types::LogProtocol::HTTPS,
+                method_or_qtype: "GET".to_string(),
+                domain: "ads.example.com".to_string(),
+                url: "https://ads.example.com/banner.js".to_string(),
+                action: LogAction::Blocked,
+                block_type: core_types::LogBlockType::UrlFilter,
+                is_third_party: true,
+                rule: Some("||ads.example.com^".to_string()),
+                filter_list: Some("AdGuard Base Filter".to_string()),
+                process_name: Some("chrome.exe".to_string()),
+                status_code: Some(403),
+                tls_version: Some("TLSv1.3".to_string()),
+                cert_issuer: None,
+                client_hello_encrypted: false,
+                request_headers: std::collections::BTreeMap::new(),
+                response_headers: std::collections::BTreeMap::new(),
+                size_bytes: 0,
+            });
+            daemon.persist_stats_state();
+        }
+
+        let reloaded = CoreDaemon::with_data_dir(tmp.clone()).unwrap();
+        let st = reloaded.get_stats();
+        assert_eq!(st.ads_blocked, 7);
+        assert_eq!(st.dns_blocked, 3);
+        assert_eq!(st.total_requests, 17);
+        let logs = reloaded.get_logs(10);
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].domain, "ads.example.com");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn outbound_http_client_respects_proxy_modes() {
+        let mut cfg = EntireSettings::default();
+        cfg.network.outbound_proxy_mode = ProxySettingsType::NoProxy;
+        assert!(build_outbound_http_client(&cfg, 10).is_ok());
+
+        cfg.network.outbound_proxy_mode = ProxySettingsType::SystemDefault;
+        assert!(build_outbound_http_client(&cfg, 10).is_ok());
+
+        cfg.network.outbound_proxy_mode = ProxySettingsType::Manual;
+        cfg.network.manual_proxy.proxy_type = ProxyType::Http;
+        cfg.network.manual_proxy.host = "127.0.0.1".to_string();
+        cfg.network.manual_proxy.port = 8888;
+        cfg.network.manual_proxy.username = "user".to_string();
+        cfg.network.manual_proxy.password = "pass".to_string();
+        assert!(build_outbound_http_client(&cfg, 10).is_ok());
+
+        cfg.network.manual_proxy.proxy_type = ProxyType::Socks5;
+        cfg.network.manual_proxy.port = 1080;
+        assert!(build_outbound_http_client(&cfg, 10).is_ok());
     }
 }
