@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/badge/stack-Rust%20%2B%20Tauri%20v2-3da061?style=flat-square" alt="Rust + Tauri v2" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%26%20x86-2d6cdf?style=flat-square" alt="Windows x64 & x86" />
   <img src="https://img.shields.io/badge/build-0%20warnings-64c481?style=flat-square" alt="Build: 0 Warnings" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2d6cdf?style=flat-square" alt="License: MIT" /></a>
 </p>
 
 ---
@@ -192,4 +193,4 @@ Direct pushes to `main` are protected. Please fork the repository and submit a *
 
 ## License
 
-Prepared as an architecture and performance evaluation project for review by the AdGuard team.
+This project is licensed under the [MIT License](LICENSE).
