@@ -101,29 +101,35 @@ export function UpdatesPage({
       ? "Checking..."
       : "Up to date";
 
+  const totalReadyFilters = filtersUpdated + filtersUpToDate;
+
   const filtersValueLabel = isBusy
     ? "Updating..."
     : filterResults.length > 0
-    ? `${filtersUpdated} updated`
+    ? filtersUpdated > 0
+      ? `${filtersUpdated} updated`
+      : "Up to date"
     : `${enabledFiltersCount} active`;
 
   const filtersSubLabel =
     filterResults.length > 0
       ? filtersFailed > 0
-        ? `${filtersUpToDate} up to date · ${filtersFailed} failed`
-        : `${filtersUpToDate} up to date`
+        ? `${totalReadyFilters} up to date · ${filtersFailed} failed`
+        : `All ${totalReadyFilters} filters up to date`
       : "Not checked yet";
 
   const extensionsValueLabel = isBusy
     ? "Checking..."
-    : extensionResults.length > 0
-    ? `${extUpdated} updated`
     : entityResults.length > 0
-    ? "0 updated"
+    ? extUpdated > 0
+      ? `${extUpdated} updated`
+      : "Up to date"
     : `${enabledExtensionsCount} active`;
 
   const extensionsSubLabel =
-    entityResults.length > 0 ? "Up to date" : "Not checked yet";
+    entityResults.length > 0
+      ? `All ${enabledExtensionsCount} extensions up to date`
+      : "Not checked yet";
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
