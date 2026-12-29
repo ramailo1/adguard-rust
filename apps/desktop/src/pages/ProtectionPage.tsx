@@ -39,7 +39,7 @@ type ModuleKey =
   | "assistant"
   | "vpn";
 
-type AdblockSubView = "main" | "languages" | "user_rules";
+type AdblockSubView = "main" | "filters" | "languages" | "user_rules";
 type DnsSubView = "main" | "servers" | "filters" | "user_rules";
 
 function formatUpdated(ts: number | null): string {
@@ -451,22 +451,12 @@ export function ProtectionPage({
                   Blocks unwanted ads like popups, banners, video ads, and Windows ads.
                 </p>
               </div>
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={onUpdateFilters}
-                  disabled={updatingFilters}
-                  className="flex items-center gap-1.5 rounded-lg bg-adguard-emerald px-3 py-1.5 text-xs font-semibold text-white"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${updatingFilters ? "animate-spin" : ""}`} />
-                  Update All Filters
-                </button>
-                <Toggle
-                  checked={config.adblocking.enabled}
-                  onChange={(v) =>
-                    onUpdateConfig({ ...config, adblocking: { ...config.adblocking, enabled: v } })
-                  }
-                />
-              </div>
+              <Toggle
+                checked={config.adblocking.enabled}
+                onChange={(v) =>
+                  onUpdateConfig({ ...config, adblocking: { ...config.adblocking, enabled: v } })
+                }
+              />
             </div>
 
             <div className="space-y-2 rounded-xl border border-adguard-border bg-adguard-surface p-4">
@@ -557,6 +547,24 @@ export function ProtectionPage({
                 </div>
               </div>
 
+              {/* AdGuard filters drill-down */}
+              <div className="flex items-center justify-between rounded-lg bg-adguard-bg/60 px-4 py-3 text-xs">
+                <button
+                  onClick={() => setAdSub("filters")}
+                  className="flex flex-1 items-center justify-between pr-2 text-left"
+                >
+                  <div>
+                    <div className="font-semibold text-white">AdGuard filters</div>
+                    <div className="text-slate-400">
+                      Manage built-in and custom ad blocking filter lists (
+                      {config.adblocking.filter_lists.filter((f) => !f.is_dns && f.enabled).length}{" "}
+                      enabled)
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-slate-400" />
+                </button>
+              </div>
+
               {/* User rules drill-down */}
               <div className="flex items-center justify-between rounded-lg bg-adguard-bg/60 px-4 py-3 text-xs">
                 <button
@@ -587,87 +595,107 @@ export function ProtectionPage({
                 </div>
               </div>
             </div>
+          </>
+        )}
 
-            {/* Incorporated Filter Subscriptions */}
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Incorporated Filters ({adFilterLists.length})
-                </h3>
-                <div className="flex items-center gap-2">
-                  <div className="relative">
-                    <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-                    <input
-                      value={filterSearch}
-                      onChange={(e) => setFilterSearch(e.target.value)}
-                      placeholder="Search filters..."
-                      className="w-44 rounded-lg border border-adguard-border bg-adguard-surface py-1.5 pl-8 pr-3 text-xs text-white"
-                    />
-                  </div>
-                  <button
-                    onClick={() => setShowAddFilter(showAddFilter === "ad" ? null : "ad")}
-                    className="flex items-center gap-1 rounded-lg bg-adguard-emerald px-3 py-1.5 text-xs font-semibold text-white"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Add filter
-                  </button>
-                </div>
+        {/* AD BLOCKING -> ADGUARD FILTERS */}
+        {mod === "adblocking" && adSub === "filters" && (
+          <div className="space-y-4">
+            <button
+              onClick={() => setAdSub("main")}
+              className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-white"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back
+            </button>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-adguard-border bg-adguard-surface p-5">
+              <div>
+                <h1 className="text-lg font-bold">AdGuard filters</h1>
+                <p className="text-xs text-slate-400">
+                  Enable, search, update, or import built-in and custom filter lists.
+                </p>
               </div>
-
-              {showAddFilter === "ad" && renderImportFilterPanel(false)}
-
-              <div className="space-y-2">
-                {adFilterLists.map((list) => (
-                  <div
-                    key={list.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-adguard-border bg-adguard-surface px-4 py-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-                        <span>{list.name}</span>
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                          {list.group}
-                        </span>
-                        {list.is_trusted && (
-                          <span className="rounded bg-adguard-emerald-soft px-1.5 py-0.5 text-[10px] text-adguard-emerald">
-                            Trusted
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-400">{list.description}</p>
-                      <p className="mt-0.5 text-[11px] text-slate-500">
-                        {list.rule_count.toLocaleString()} rules · {formatUpdated(list.last_updated_ms)}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {list.is_custom && (
-                        <button
-                          onClick={() => handleRemoveFilter(list.id)}
-                          className="rounded-lg p-1.5 text-rose-300 hover:bg-rose-500/15"
-                          title="Remove custom filter"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                      <Toggle
-                        checked={list.enabled}
-                        onChange={(v) =>
-                          onUpdateConfig({
-                            ...config,
-                            adblocking: {
-                              ...config.adblocking,
-                              filter_lists: config.adblocking.filter_lists.map((f) =>
-                                f.id === list.id ? { ...f, enabled: v } : f
-                              ),
-                            },
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-                ))}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    value={filterSearch}
+                    onChange={(e) => setFilterSearch(e.target.value)}
+                    placeholder="Search filters..."
+                    className="w-44 rounded-lg border border-adguard-border bg-adguard-bg py-1.5 pl-8 pr-3 text-xs text-white"
+                  />
+                </div>
+                <button
+                  onClick={onUpdateFilters}
+                  disabled={updatingFilters}
+                  className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-adguard-border bg-adguard-bg px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-adguard-emerald disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${updatingFilters ? "animate-spin" : ""}`} />
+                  Update filters
+                </button>
+                <button
+                  onClick={() => setShowAddFilter(showAddFilter === "ad" ? null : "ad")}
+                  className="flex items-center gap-1 whitespace-nowrap rounded-lg bg-adguard-emerald px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add filter
+                </button>
               </div>
             </div>
-          </>
+
+            {showAddFilter === "ad" && renderImportFilterPanel(false)}
+
+            <div className="space-y-2">
+              {adFilterLists.map((list) => (
+                <div
+                  key={list.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-adguard-border bg-adguard-surface px-4 py-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                      <span>{list.name}</span>
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                        {list.group}
+                      </span>
+                      {list.is_trusted && (
+                        <span className="rounded bg-adguard-emerald-soft px-1.5 py-0.5 text-[10px] text-adguard-emerald">
+                          Trusted
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400">{list.description}</p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      {list.rule_count.toLocaleString()} rules · {formatUpdated(list.last_updated_ms)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {list.is_custom && (
+                      <button
+                        onClick={() => handleRemoveFilter(list.id)}
+                        className="rounded-lg p-1.5 text-rose-300 hover:bg-rose-500/15"
+                        title="Remove custom filter"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <Toggle
+                      checked={list.enabled}
+                      onChange={(v) =>
+                        onUpdateConfig({
+                          ...config,
+                          adblocking: {
+                            ...config.adblocking,
+                            filter_lists: config.adblocking.filter_lists.map((f) =>
+                              f.id === list.id ? { ...f, enabled: v } : f
+                            ),
+                          },
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
 
         {/* AD BLOCKING -> LANGUAGES */}
