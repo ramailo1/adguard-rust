@@ -36,7 +36,7 @@
       "icons/icon.png"
     ],
     "resources": {
-      "../../../target/release/WinDivert.dll": "WinDivert.dll",
+      "../../../target/release/windivert/*": "./",
       "../../../target/release/adguard-rust-svc.exe": "adguard-rust-svc.exe"
     },
     "windows": {

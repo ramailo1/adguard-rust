@@ -335,7 +335,7 @@ export function ProtectionPage({
     { id: "security", label: "Browsing security", icon: ShieldAlert, active: config.browsing_security.enabled },
     { id: "parental", label: "Parental control", icon: Users, active: config.parental_control.enabled },
     { id: "extensions", label: "Extensions", icon: Puzzle, active: config.extensions.enabled },
-    { id: "assistant", label: "Browser Assistant", icon: Chrome, active: true },
+    { id: "assistant", label: "Browser Assistant", icon: Chrome, active: false },
     { id: "vpn", label: "AdGuard VPN", icon: Lock, active: false },
   ];
 
@@ -1642,31 +1642,59 @@ export function ProtectionPage({
 
         {/* ================= BROWSER ASSISTANT ================= */}
         {mod === "assistant" && (
-          <div className="rounded-xl border border-adguard-border bg-adguard-surface p-6 space-y-3">
-            <h1 className="text-lg font-bold">AdGuard Browser Assistant</h1>
-            <p className="text-xs text-slate-400">
-              Companion browser extension lets you manage filtering per website, block elements manually,
-              and report missed ads. Native Messaging manifests can be registered for Chrome, Edge, and Firefox.
-            </p>
-            <div className="grid gap-2 sm:grid-cols-3 text-xs">
-              {["Google Chrome", "Microsoft Edge", "Mozilla Firefox"].map((b) => (
-                <div key={b} className="rounded-lg border border-adguard-border bg-adguard-bg/60 p-3">
-                  <div className="font-semibold">{b}</div>
-                  <div className="mt-1 text-[11px] text-slate-400">Ready for integration</div>
-                </div>
-              ))}
+          <div className="relative overflow-hidden rounded-xl border border-adguard-border bg-adguard-surface">
+            <div
+              aria-hidden="true"
+              className="p-6 space-y-3 blur-[3px] opacity-45 pointer-events-none select-none"
+            >
+              <h1 className="text-lg font-bold">AdGuard Browser Assistant</h1>
+              <p className="text-xs text-slate-400">
+                Companion browser extension lets you manage filtering per website, block elements manually,
+                and report missed ads. Native Messaging manifests can be registered for Chrome, Edge, and Firefox.
+              </p>
+              <div className="grid gap-2 sm:grid-cols-3 text-xs">
+                {["Google Chrome", "Microsoft Edge", "Mozilla Firefox"].map((b) => (
+                  <div key={b} className="rounded-lg border border-adguard-border bg-adguard-bg/60 p-3">
+                    <div className="font-semibold">{b}</div>
+                    <div className="mt-1 text-[11px] text-slate-400">Native Messaging host</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-adguard-bg/45 backdrop-blur-[1px] cursor-not-allowed">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-adguard-emerald/40 bg-adguard-surface/95 px-3.5 py-1 text-xs font-semibold text-adguard-emerald shadow-sm">
+                Coming Soon
+              </span>
+              <span className="px-6 text-center text-[11px] text-slate-300">
+                Browser Assistant native messaging integration will be available in a future update
+              </span>
             </div>
           </div>
         )}
 
         {/* ================= ADGUARD VPN ================= */}
         {mod === "vpn" && (
-          <div className="rounded-xl border border-adguard-border bg-adguard-surface p-6 space-y-2">
-            <h1 className="text-lg font-bold">AdGuard VPN Integration</h1>
-            <p className="text-xs text-slate-400">
-              Compatibility slot mirroring AdGuard for Windows v8.1 VPN module. Can coordinate route
-              exclusions with AdGuard VPN when both apps run on the same system.
-            </p>
+          <div className="relative overflow-hidden rounded-xl border border-adguard-border bg-adguard-surface">
+            <div
+              aria-hidden="true"
+              className="p-6 space-y-3 blur-[3px] opacity-45 pointer-events-none select-none"
+            >
+              <h1 className="text-lg font-bold">AdGuard VPN Integration</h1>
+              <p className="text-xs text-slate-400">
+                Coordinate route exclusions and seamless coexistence with AdGuard VPN when both apps run on the same system.
+              </p>
+              <div className="rounded-lg border border-adguard-border bg-adguard-bg/60 p-4 text-xs text-slate-300">
+                Tunnel status · Route coordination · Integrated exclusions
+              </div>
+            </div>
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-adguard-bg/45 backdrop-blur-[1px] cursor-not-allowed">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-adguard-emerald/40 bg-adguard-surface/95 px-3.5 py-1 text-xs font-semibold text-adguard-emerald shadow-sm">
+                Coming Soon
+              </span>
+              <span className="px-6 text-center text-[11px] text-slate-300">
+                VPN integration will be available in a future update
+              </span>
+            </div>
           </div>
         )}
       </div>

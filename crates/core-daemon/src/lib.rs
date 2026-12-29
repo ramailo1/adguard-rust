@@ -9,7 +9,10 @@ use core_types::{
 use dashmap::{DashMap, DashSet};
 use dns_proxy::DnsProxy;
 use filter_engine::{FilterEngine, DEFAULT_STARTER_RULES};
-use http_proxy::{BypassPorts, CertificateAuthority, HttpProxy, NatTable, ProxyState, CA_COMMON_NAME};
+use http_proxy::{
+    BypassPorts, CertificateAuthority, CompiledUserscript, HttpProxy, NatTable, ProxyState,
+    CA_COMMON_NAME,
+};
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -22,8 +25,8 @@ use tokio::sync::{broadcast, watch};
 use tracing::{info, warn};
 use updater::{UpdaterService, CURRENT_APP_VERSION};
 use windows_net::{
-    install_ca_cert, is_ca_installed, is_elevated, uninstall_ca_cert, SystemProxyGuard,
-    WinDivertConfig, WinDivertHandle,
+    install_ca_cert, is_ca_installed, is_elevated, set_run_on_startup, uninstall_ca_cert,
+    SystemProxyGuard, WinDivertConfig, WinDivertHandle,
 };
 
 const MAX_LOG_ENTRIES: usize = 2000;
@@ -342,8 +345,7 @@ impl CoreDaemon {
         .with_log_channel(self.log_tx.clone())
         .with_log_sink(sink.clone());
         let dns_state = dns_proxy.state();
-        *dns_state.blocking_mode.write() = cfg.advanced.dns_adblock_blocking_mode;
-        *dns_state.exclusions.write() = cfg.advanced.dns_exclusions.clone();
+        sync_dns_state(&dns_state, &cfg);
         *self.dns_state.write() = Some(dns_state);
         let dns_rx = shutdown_rx.clone();
         tokio::spawn(async move {
@@ -883,14 +885,52 @@ impl CoreDaemon {
         self.proxy_state
             .block_exe_downloads
             .store(cfg.parental_control.block_exe_downloads, Ordering::Relaxed);
+        self.proxy_state
+            .filter_localhost
+            .store(cfg.advanced.filter_localhost, Ordering::Relaxed);
+        self.proxy_state
+            .block_flash
+            .store(cfg.advanced.block_flash, Ordering::Relaxed);
+        self.proxy_state
+            .block_java
+            .store(cfg.advanced.block_java, Ordering::Relaxed);
+        self.proxy_state
+            .compress_http_body
+            .store(cfg.advanced.compress_http_body, Ordering::Relaxed);
+        self.proxy_state
+            .anti_dpi_fragment_delay_ms
+            .store(cfg.advanced.anti_dpi_fragment_delay_ms as u64, Ordering::Relaxed);
+        self.proxy_state
+            .anti_dpi_increase_first_packet_size
+            .store(cfg.advanced.anti_dpi_increase_first_packet_size, Ordering::Relaxed);
+        self.proxy_state
+            .har_enabled
+            .store(cfg.advanced.enable_har_writing, Ordering::Relaxed);
+        *self.proxy_state.har_path.write() = Some(self.data_dir.join("har").join("capture.har.jsonl"));
+        *self.proxy_state.apps_config.write() = cfg.apps_management.clone();
+        let excluded_paths: Vec<String> = cfg
+            .advanced
+            .exclude_apps_paths
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        self.proxy_state
+            .exclude_apps_by_path
+            .store(!excluded_paths.is_empty(), Ordering::Relaxed);
+        *self.proxy_state.excluded_app_paths.write() = excluded_paths;
+
+        self.proxy_state
+            .extensions_enabled
+            .store(cfg.extensions.enabled, Ordering::Relaxed);
+        *self.proxy_state.active_userscripts.write() = compile_enabled_userscripts(cfg);
         *self.proxy_state.stealth_config.write() = cfg.tracking.clone();
 
         if let Some(dns) = self.dns_state.read().as_ref() {
-            dns.enabled.store(cfg.dns.enabled, Ordering::Relaxed);
-            *dns.upstream_doh.write() = cfg.active_dns_upstream();
-            *dns.blocking_mode.write() = cfg.advanced.dns_adblock_blocking_mode;
-            *dns.exclusions.write() = cfg.advanced.dns_exclusions.clone();
+            sync_dns_state(dns, cfg);
         }
+
+        let _ = set_run_on_startup(cfg.application.run_on_startup);
     }
 }
 
@@ -898,6 +938,58 @@ impl Drop for CoreDaemon {
     fn drop(&mut self) {
         let _ = self.stop_protection();
     }
+}
+
+fn sync_dns_state(dns: &dns_proxy::DnsProxyState, cfg: &EntireSettings) {
+    dns.enabled.store(cfg.dns.enabled, Ordering::Relaxed);
+    *dns.upstream_doh.write() = cfg.active_dns_upstream();
+    let fallbacks = if cfg.advanced.dns_custom_fallbacks.is_empty() {
+        vec!["udp://1.1.1.1:53".to_string()]
+    } else {
+        cfg.advanced.dns_custom_fallbacks.clone()
+    };
+    *dns.fallback_upstreams.write() = fallbacks;
+    dns.timeout_ms
+        .store(cfg.advanced.dns_timeout_ms.max(500) as u64, Ordering::Relaxed);
+    dns.servfail_on_failure
+        .store(cfg.advanced.dns_servfail_on_failure, Ordering::Relaxed);
+    dns.block_ech
+        .store(cfg.advanced.block_ech, Ordering::Relaxed);
+    dns.parallel_queries
+        .store(cfg.advanced.enable_parallel_upstream_queries, Ordering::Relaxed);
+    *dns.blocking_mode.write() = cfg.advanced.dns_adblock_blocking_mode;
+    *dns.exclusions.write() = cfg.advanced.dns_exclusions.clone();
+}
+
+fn compile_enabled_userscripts(cfg: &EntireSettings) -> Vec<CompiledUserscript> {
+    if !cfg.extensions.enabled {
+        return Vec::new();
+    }
+    cfg.extensions
+        .extensions
+        .iter()
+        .filter(|e| e.enabled)
+        .map(|ext| {
+            let source = match ext.name.as_str() {
+                n if n.contains("Extra") => {
+                    "/* AdGuard Extra (built-in) */ window.__adguardExtraActive = true;".to_string()
+                }
+                n if n.contains("Popup Blocker") => {
+                    "/* AdGuard Popup Blocker (built-in) */ (() => { const orig = window.open; window.open = function(u, ...a) { if (u && /pop|adtrack/i.test(String(u))) return null; return orig.apply(this, [u, ...a]); }; })();".to_string()
+                }
+                n if n.contains("Assistant") => {
+                    "/* AdGuard Assistant (built-in) */ window.__adguardAssistantActive = true;".to_string()
+                }
+                _ => format!("/* {} */ window.__adguardRustUserscriptLoaded = true;", ext.name),
+            };
+            CompiledUserscript {
+                name: ext.name.clone(),
+                match_patterns: vec!["*://*/*".to_string()],
+                exclude_patterns: Vec::new(),
+                source,
+            }
+        })
+        .collect()
 }
 
 fn load_config(data_dir: &PathBuf) -> EntireSettings {

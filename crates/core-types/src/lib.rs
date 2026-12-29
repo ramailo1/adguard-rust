@@ -1121,13 +1121,14 @@ impl EntireSettings {
         all.into_iter()
             .find(|s| s.id == self.dns.selected_server_id)
             .map(|s| {
-                if s.address.starts_with("https://") {
-                    s.address
+                let addr = s.address.trim();
+                if addr.is_empty() || addr.eq_ignore_ascii_case("system") {
+                    "system".to_string()
                 } else {
-                    "https://dns.adguard-dns.com/dns-query".to_string()
+                    addr.to_string()
                 }
             })
-            .unwrap_or_else(|| "https://dns.adguard-dns.com/dns-query".to_string())
+            .unwrap_or_else(|| "system".to_string())
     }
 }
 

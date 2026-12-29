@@ -60,11 +60,13 @@ jobs:
         shell: pwsh
         run: cargo build --release --target ${{ matrix.target }} --bin adguard-rust-svc
 
-      - name: Stage arch-matched resources into target/release
+      - name: Stage arch-matched resources and signed WinDivert driver into target/release
         shell: pwsh
         run: |
           $targetDir = "target/${{ matrix.target }}/release"
+          $wdStage = "target/release/windivert"
           New-Item -ItemType Directory -Force -Path "target/release" | Out-Null
+          New-Item -ItemType Directory -Force -Path $wdStage | Out-Null
 
           $svcSrc = Join-Path $targetDir "adguard-rust-svc.exe"
           if (-not (Test-Path $svcSrc)) {
@@ -72,20 +74,22 @@ jobs:
           }
           Copy-Item -Path $svcSrc -Destination "target/release/adguard-rust-svc.exe" -Force
 
-          $dllDirect = Join-Path $targetDir "WinDivert.dll"
-          if (Test-Path $dllDirect) {
-            $dllSrc = $dllDirect
-          } else {
-            $found = Get-ChildItem -Path $targetDir -Recurse -Filter "WinDivert.dll" -ErrorAction SilentlyContinue |
-              Sort-Object { if ($_.FullName -match "windivert-sys") { 0 } else { 1 } } |
-              Select-Object -First 1
-            if ($null -eq $found) {
-              throw "WinDivert.dll not found anywhere under $targetDir"
-            }
-            $dllSrc = $found.FullName
-          }
-          Write-Host "Staging WinDivert.dll from: $dllSrc"
-          Copy-Item -Path $dllSrc -Destination "target/release/WinDivert.dll" -Force
+          # Download official signed WinDivert 2.2.2 package for WinDivert.dll + WinDivert64.sys / WinDivert32.sys
+          $wdZip = Join-Path $env:RUNNER_TEMP "WinDivert-2.2.2-A.zip"
+          $wdExtract = Join-Path $env:RUNNER_TEMP "WinDivert-2.2.2-A"
+          Invoke-WebRequest -Uri "https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip" -OutFile $wdZip
+          if (Test-Path $wdExtract) { Remove-Item -Recurse -Force $wdExtract }
+          Expand-Archive -Path $wdZip -DestinationPath $wdExtract -Force
+
+          $archDir = if ("${{ matrix.arch }}" -eq "x86") { "x86" } else { "x64" }
+          $sysName = if ("${{ matrix.arch }}" -eq "x86") { "WinDivert32.sys" } else { "WinDivert64.sys" }
+          $wdBinDir = Get-ChildItem -Path $wdExtract -Recurse -Directory | Where-Object { $_.Name -eq $archDir } | Select-Object -First 1
+          if ($null -eq $wdBinDir) { throw "WinDivert $archDir directory not found in archive" }
+
+          Copy-Item -Path (Join-Path $wdBinDir.FullName "WinDivert.dll") -Destination (Join-Path $wdStage "WinDivert.dll") -Force
+          Copy-Item -Path (Join-Path $wdBinDir.FullName $sysName) -Destination (Join-Path $wdStage $sysName) -Force
+          Copy-Item -Path (Join-Path $wdStage "WinDivert.dll") -Destination "target/release/WinDivert.dll" -Force
+          Write-Host "Staged WinDivert.dll and $sysName from $($wdBinDir.FullName)"
 
       - name: Build Tauri desktop app & NSIS installer (${{ matrix.arch }})
         shell: pwsh
@@ -118,7 +122,7 @@ jobs:
 
           Copy-Item -Path (Join-Path $targetDir "adguard-rust-desktop.exe") -Destination $stageDir -Force
           Copy-Item -Path "target/release/adguard-rust-svc.exe" -Destination $stageDir -Force
-          Copy-Item -Path "target/release/WinDivert.dll" -Destination $stageDir -Force
+          Copy-Item -Path "target/release/windivert/*" -Destination $stageDir -Force
           Copy-Item -Path "README.md" -Destination $stageDir -Force
 
           $zipPath = "dist-release/AdGuard-Rust-$ver-${{ matrix.portable_suffix }}-portable.zip"

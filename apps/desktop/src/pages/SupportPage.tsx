@@ -242,40 +242,44 @@ export function SupportPage({
     );
   }
 
-  // AdGuard v8.1 Support menu with no hardcoded external URLs
-  const notifyPlaceholder = (section: string) =>
-    showToast(`${section}: External URL not configured — set your custom link here.`);
+  const GITHUB_ISSUES_URL = "https://github.com/ramailo1/adguard-rust/issues";
+  const openGitHubIssue = (templateTitle?: string) => {
+    const url = templateTitle
+      ? `${GITHUB_ISSUES_URL}/new?title=${encodeURIComponent(templateTitle)}`
+      : GITHUB_ISSUES_URL;
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
 
   const items = [
     {
       title: "FAQ",
-      desc: "Most questions are already answered here",
+      desc: "Browse known questions and answers on GitHub Issues",
       icon: HelpCircle,
-      action: () => notifyPlaceholder("FAQ"),
+      action: () => openGitHubIssue(),
     },
     {
       title: "Contact support",
-      desc: "Send bug reports, feature requests, and suggestions",
+      desc: "Open a bug report, feature request, or question on GitHub Issues",
       icon: Send,
-      action: () => setView("contact"),
+      action: () => openGitHubIssue("[Support] "),
     },
     {
       title: "Report incorrect blocking",
-      desc: 'Report missed ads or "broken" websites',
+      desc: 'Report missed ads or "broken" websites on GitHub Issues',
       icon: ShieldBan,
-      action: () => notifyPlaceholder("Report incorrect blocking"),
+      action: () => openGitHubIssue("[Filter Issue] "),
     },
     {
       title: "Discuss",
-      desc: "Check out your social networks, forum, or GitHub",
+      desc: "Join discussions and track progress on GitHub Issues",
       icon: MessageSquare,
-      action: () => notifyPlaceholder("Discuss"),
+      action: () => openGitHubIssue(),
     },
     {
       title: "Rate app",
-      desc: "Tell us what you think about the app",
+      desc: "Share feedback or suggestions on GitHub Issues",
       icon: Star,
-      action: () => notifyPlaceholder("Rate app"),
+      action: () => openGitHubIssue("[Feedback] "),
     },
     {
       title: "Logs",

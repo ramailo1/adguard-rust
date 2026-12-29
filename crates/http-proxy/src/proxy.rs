@@ -1,22 +1,38 @@
 use crate::ca::{CertificateAuthority, CA_COMMON_NAME};
 use core_types::{
-    now_ms, FilterDecision, FilterLogEntry, LogAction, LogBlockType, LogProtocol,
-    TrackingProtectionSettings,
+    now_ms, AppsManagementSettings, FilterDecision, FilterLogEntry, LogAction, LogBlockType,
+    LogProtocol, TrackingProtectionSettings,
 };
 use dashmap::{DashMap, DashSet};
 use filter_engine::FilterEngine;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use parking_lot::RwLock;
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
 use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, watch};
 use tokio_rustls::{LazyConfigAcceptor, TlsConnector};
 use tracing::{debug, info, warn};
+use windows_net::{lookup_tcp_client_process, ProcessInfo};
+
+/// Compiled userscript entry injected into matching `text/html` documents.
+#[derive(Debug, Clone)]
+pub struct CompiledUserscript {
+    pub name: String,
+    pub match_patterns: Vec<String>,
+    pub exclude_patterns: Vec<String>,
+    pub source: String,
+}
 
 pub type NatTable = Arc<DashMap<u16, SocketAddr>>;
 pub type BypassPorts = Arc<DashSet<u16>>;
@@ -36,6 +52,19 @@ pub struct ProxyState {
     pub browsing_security_enabled: AtomicBool,
     pub parental_control_enabled: AtomicBool,
     pub block_exe_downloads: AtomicBool,
+    pub filter_localhost: AtomicBool,
+    pub block_flash: AtomicBool,
+    pub block_java: AtomicBool,
+    pub compress_http_body: AtomicBool,
+    pub anti_dpi_fragment_delay_ms: AtomicU64,
+    pub anti_dpi_increase_first_packet_size: AtomicBool,
+    pub extensions_enabled: AtomicBool,
+    pub active_userscripts: RwLock<Vec<CompiledUserscript>>,
+    pub apps_config: RwLock<AppsManagementSettings>,
+    pub exclude_apps_by_path: AtomicBool,
+    pub excluded_app_paths: RwLock<Vec<String>>,
+    pub har_enabled: AtomicBool,
+    pub har_path: RwLock<Option<PathBuf>>,
     pub stealth_config: RwLock<TrackingProtectionSettings>,
     pub ads_blocked: AtomicU64,
     pub trackers_blocked: AtomicU64,
@@ -59,6 +88,19 @@ impl ProxyState {
             browsing_security_enabled: AtomicBool::new(true),
             parental_control_enabled: AtomicBool::new(false),
             block_exe_downloads: AtomicBool::new(false),
+            filter_localhost: AtomicBool::new(false),
+            block_flash: AtomicBool::new(true),
+            block_java: AtomicBool::new(false),
+            compress_http_body: AtomicBool::new(false),
+            anti_dpi_fragment_delay_ms: AtomicU64::new(0),
+            anti_dpi_increase_first_packet_size: AtomicBool::new(false),
+            extensions_enabled: AtomicBool::new(true),
+            active_userscripts: RwLock::new(Vec::new()),
+            apps_config: RwLock::new(AppsManagementSettings::default()),
+            exclude_apps_by_path: AtomicBool::new(false),
+            excluded_app_paths: RwLock::new(Vec::new()),
+            har_enabled: AtomicBool::new(false),
+            har_path: RwLock::new(None),
             stealth_config: RwLock::new(stealth_config),
             ads_blocked: AtomicU64::new(0),
             trackers_blocked: AtomicU64::new(0),
@@ -68,6 +110,221 @@ impl ProxyState {
             next_log_id: AtomicU64::new(1),
         }
     }
+}
+
+/// Evaluates per-process Apps Management and path-exclusion rules.
+/// Returns `(filter_traffic, filter_https, process_name)`.
+pub fn evaluate_app_policy(
+    proc_info: Option<&ProcessInfo>,
+    state: &ProxyState,
+) -> (bool, bool, Option<String>) {
+    let Some(info) = proc_info else {
+        let filter_unknown = state.apps_config.read().filter_unknown_apps_by_default;
+        return (filter_unknown, filter_unknown, None);
+    };
+
+    let proc_name = Some(info.exe_name.clone());
+
+    if state.exclude_apps_by_path.load(Ordering::Relaxed) && !info.exe_path.is_empty() {
+        let lower_path = info.exe_path.to_ascii_lowercase();
+        let excluded = state.excluded_app_paths.read();
+        if excluded
+            .iter()
+            .any(|p| !p.is_empty() && lower_path.contains(&p.to_ascii_lowercase()))
+        {
+            return (false, false, proc_name);
+        }
+    }
+
+    let apps_cfg = state.apps_config.read();
+    let exe_lower = info.exe_name.to_ascii_lowercase();
+    let path_lower = info.exe_path.to_ascii_lowercase();
+    if let Some(app) = apps_cfg.apps.iter().find(|a| {
+        let target = a.executable.trim().to_ascii_lowercase();
+        !target.is_empty() && (exe_lower == target || path_lower.ends_with(&target))
+    }) {
+        let ft = app.route_traffic && app.filter_traffic;
+        let fh = ft && app.filter_https;
+        return (ft, fh, proc_name);
+    }
+
+    let default_filter = apps_cfg.filter_unknown_apps_by_default;
+    (default_filter, default_filter, proc_name)
+}
+
+fn is_localhost_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    h == "localhost"
+        || h == "127.0.0.1"
+        || h == "::1"
+        || h == "[::1]"
+        || h.ends_with(".localhost")
+}
+
+/// Checks whether a request should be blocked by the `block_flash` or `block_java` toggles.
+pub fn is_blocked_plugin_request(
+    url: &str,
+    accept: Option<&str>,
+    block_flash: bool,
+    block_java: bool,
+) -> Option<(&'static str, &'static str)> {
+    let lower_url = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
+    let lower_accept = accept.unwrap_or("").to_ascii_lowercase();
+    if block_flash
+        && (lower_url.ends_with(".swf") || lower_accept.contains("application/x-shockwave-flash"))
+    {
+        return Some(("||*.swf$object", "Advanced: Block Flash"));
+    }
+    if block_java
+        && (lower_url.ends_with(".jar")
+            || lower_url.ends_with(".class")
+            || lower_url.ends_with(".jnlp")
+            || lower_accept.contains("application/java-archive"))
+    {
+        return Some(("||*.jar$object", "Advanced: Block Java"));
+    }
+    None
+}
+
+fn glob_match_simple(pattern: &str, text: &str) -> bool {
+    let p = pattern.trim().to_ascii_lowercase();
+    let t = text.to_ascii_lowercase();
+    if p == "*" || p == "<all_urls>" || p == "*://*/*" {
+        return true;
+    }
+    let parts: Vec<&str> = p.split('*').collect();
+    if parts.len() == 1 {
+        return t == p;
+    }
+    let mut pos = 0usize;
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if i == 0 && !p.starts_with('*') {
+            if !t[pos..].starts_with(part) {
+                return false;
+            }
+            pos += part.len();
+        } else if i == parts.len() - 1 && !p.ends_with('*') {
+            return t[pos..].ends_with(part);
+        } else if let Some(found) = t[pos..].find(part) {
+            pos += found + part.len();
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn userscript_matches_url(script: &CompiledUserscript, url: &str) -> bool {
+    if script
+        .exclude_patterns
+        .iter()
+        .any(|pat| glob_match_simple(pat, url))
+    {
+        return false;
+    }
+    if script.match_patterns.is_empty() {
+        return true;
+    }
+    script
+        .match_patterns
+        .iter()
+        .any(|pat| glob_match_simple(pat, url))
+}
+
+pub fn inject_userscripts(html: &[u8], scripts: &[&CompiledUserscript]) -> Vec<u8> {
+    if scripts.is_empty() {
+        return html.to_vec();
+    }
+    let mut payload = String::new();
+    for s in scripts {
+        if !s.source.trim().is_empty() {
+            payload.push_str(&format!(
+                "<script data-adguard-rust-userscript=\"{}\">{}</script>",
+                s.name.replace('"', ""),
+                s.source
+            ));
+        }
+    }
+    if payload.is_empty() {
+        return html.to_vec();
+    }
+    let html_str = String::from_utf8_lossy(html);
+    let lower = html_str.to_ascii_lowercase();
+    let insert_idx = lower.find("</body>").or_else(|| lower.find("</head>"));
+    if let Some(idx) = insert_idx {
+        let mut out = String::with_capacity(html_str.len() + payload.len());
+        out.push_str(&html_str[..idx]);
+        out.push_str(&payload);
+        out.push_str(&html_str[idx..]);
+        out.into_bytes()
+    } else {
+        let mut out = html_str.into_owned();
+        out.push_str(&payload);
+        out.into_bytes()
+    }
+}
+
+fn append_har_entry(
+    state: &ProxyState,
+    method: &str,
+    url: &str,
+    status: u16,
+    size_bytes: u64,
+    process_name: Option<&str>,
+) {
+    if !state.har_enabled.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(path) = state.har_path.read().clone() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let entry = serde_json::json!({
+        "log": {
+            "version": "1.2",
+            "creator": { "name": "AdGuard Rust", "version": "0.1.0" },
+            "entries": [{
+                "startedDateTime": now_ms(),
+                "request": { "method": method, "url": url, "httpVersion": "HTTP/1.1" },
+                "response": { "status": status, "bodySize": size_bytes },
+                "comment": process_name.unwrap_or("")
+            }]
+        }
+    });
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{}", entry);
+    }
+}
+
+async fn write_head_with_anti_dpi<W: AsyncWrite + Unpin>(
+    upstream: &mut W,
+    rewritten_head: &str,
+    state: &ProxyState,
+) -> anyhow::Result<()> {
+    let delay_ms = state.anti_dpi_fragment_delay_ms.load(Ordering::Relaxed);
+    let bytes = rewritten_head.as_bytes();
+    if delay_ms > 0 && bytes.len() > 2 {
+        let split_at = if state
+            .anti_dpi_increase_first_packet_size
+            .load(Ordering::Relaxed)
+        {
+            (bytes.len() / 2).max(1)
+        } else {
+            2.min(bytes.len() - 1)
+        };
+        upstream.write_all(&bytes[..split_at]).await?;
+        let _ = upstream.flush().await;
+        tokio::time::sleep(Duration::from_millis(delay_ms.min(500))).await;
+        upstream.write_all(&bytes[split_at..]).await?;
+    } else {
+        upstream.write_all(bytes).await?;
+    }
+    Ok(())
 }
 
 pub struct HttpProxy {
@@ -228,10 +485,17 @@ async fn handle_http_or_connect(
     }
 
     let parsed = parse_request_head(&head)?;
+    let proc_info = lookup_tcp_client_process(peer.port());
+    let (app_filter_traffic, app_filter_https, proc_name) =
+        evaluate_app_policy(proc_info.as_ref(), &ctx.state);
 
     if parsed.method.eq_ignore_ascii_case("CONNECT") {
         let (host, port) = split_host_port(&parsed.path, 443);
-        if !ctx.state.https_filtering_enabled.load(Ordering::Relaxed) {
+        let skip_localhost = !ctx.state.filter_localhost.load(Ordering::Relaxed) && is_localhost_host(&host);
+        if !ctx.state.https_filtering_enabled.load(Ordering::Relaxed)
+            || !app_filter_https
+            || skip_localhost
+        {
             let mut upstream = TcpStream::connect((host.as_str(), port)).await?;
             let _guard = BypassPortGuard::register(&upstream, &ctx.bypass_ports);
             client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
@@ -250,7 +514,16 @@ async fn handle_http_or_connect(
             .map_err(|_| anyhow::anyhow!("Invalid SNI host: {}", host))?;
         let mut tls_upstream = ctx.tls_connector.connect(sni, upstream).await?;
 
-        filter_http_stream(&mut tls_client, &mut tls_upstream, &host, LogProtocol::HTTPS, &ctx).await?;
+        filter_http_stream(
+            &mut tls_client,
+            &mut tls_upstream,
+            &host,
+            LogProtocol::HTTPS,
+            proc_name,
+            app_filter_traffic,
+            &ctx,
+        )
+        .await?;
         return Ok(());
     }
 
@@ -285,27 +558,34 @@ async fn handle_http_or_connect(
     ctx.state.total_requests.fetch_add(1, Ordering::Relaxed);
     let req_type = infer_request_type(&parsed);
     let referer = parsed.header("referer").unwrap_or(&full_url);
+    let skip_localhost =
+        !ctx.state.filter_localhost.load(Ordering::Relaxed) && is_localhost_host(&host);
 
-    if let Some((rule, filter_name, is_tracker, block_type)) =
-        check_all_filters(&ctx, &host, &full_url, referer, req_type)
-    {
-        record_block(
-            &ctx,
-            LogProtocol::HTTP,
-            &parsed.method,
-            &host,
-            &full_url,
-            is_3p,
-            rule,
-            filter_name,
-            is_tracker,
-            block_type,
-            req_headers_map,
-        );
-        write_blocked_http_response(&mut client, req_type).await?;
-        return Ok(());
+    if app_filter_traffic && !skip_localhost {
+        if let Some((rule, filter_name, is_tracker, block_type)) =
+            check_all_filters(&ctx, &host, &full_url, referer, req_type, parsed.header("accept"))
+        {
+            record_block(
+                &ctx,
+                LogProtocol::HTTP,
+                &parsed.method,
+                &host,
+                &full_url,
+                is_3p,
+                rule,
+                filter_name,
+                is_tracker,
+                block_type,
+                req_headers_map,
+                proc_name.clone(),
+            );
+            append_har_entry(&ctx.state, &parsed.method, &full_url, 403, 0, proc_name.as_deref());
+            write_blocked_http_response(&mut client, req_type).await?;
+            return Ok(());
+        }
     }
 
+    append_har_entry(&ctx.state, &parsed.method, &full_url, 200, 0, proc_name.as_deref());
     emit_log(
         &ctx,
         FilterLogEntry {
@@ -320,7 +600,7 @@ async fn handle_http_or_connect(
             is_third_party: is_3p,
             rule: None,
             filter_list: None,
-            process_name: None,
+            process_name: proc_name,
             status_code: Some(200),
             tls_version: None,
             cert_issuer: None,
@@ -333,8 +613,8 @@ async fn handle_http_or_connect(
 
     let mut upstream = TcpStream::connect((host.as_str(), port)).await?;
     let _guard = BypassPortGuard::register(&upstream, &ctx.bypass_ports);
-    let rewritten_head = rewrite_request_head(&parsed, &host, &ctx.state, true);
-    upstream.write_all(rewritten_head.as_bytes()).await?;
+    let rewritten_head = rewrite_request_head(&parsed, &host, &ctx.state, app_filter_traffic && !skip_localhost);
+    write_head_with_anti_dpi(&mut upstream, &rewritten_head, &ctx.state).await?;
     let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
     Ok(())
 }
@@ -345,6 +625,20 @@ async fn handle_transparent_tls(
     ctx: ConnCtx,
 ) -> anyhow::Result<()> {
     let orig_dst = ctx.nat_table.get(&peer.port()).map(|e| *e);
+    let proc_info = lookup_tcp_client_process(peer.port());
+    let (app_filter_traffic, app_filter_https, proc_name) =
+        evaluate_app_policy(proc_info.as_ref(), &ctx.state);
+
+    if !ctx.state.https_filtering_enabled.load(Ordering::Relaxed) || !app_filter_https {
+        if let Some(addr) = orig_dst {
+            let mut client = client;
+            let mut upstream = TcpStream::connect(addr).await?;
+            let _guard = BypassPortGuard::register(&upstream, &ctx.bypass_ports);
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+        }
+        return Ok(());
+    }
+
     let acceptor = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), client);
     let start_handshake = acceptor.await?;
 
@@ -372,7 +666,16 @@ async fn handle_transparent_tls(
         .map_err(|_| anyhow::anyhow!("Invalid SNI: {}", sni_host))?;
     let mut tls_upstream = ctx.tls_connector.connect(sni, upstream).await?;
 
-    filter_http_stream(&mut tls_client, &mut tls_upstream, &sni_host, LogProtocol::HTTPS, &ctx).await
+    filter_http_stream(
+        &mut tls_client,
+        &mut tls_upstream,
+        &sni_host,
+        LogProtocol::HTTPS,
+        proc_name,
+        app_filter_traffic,
+        &ctx,
+    )
+    .await
 }
 
 async fn filter_http_stream<C, U>(
@@ -380,6 +683,8 @@ async fn filter_http_stream<C, U>(
     upstream: &mut U,
     host: &str,
     protocol: LogProtocol,
+    process_name: Option<String>,
+    app_filter_traffic: bool,
     ctx: &ConnCtx,
 ) -> anyhow::Result<()>
 where
@@ -401,7 +706,15 @@ where
         format!("{}://{}{}", scheme, host, parsed.path)
     };
 
-    let stealth_on = ctx.state.stealth_mode_enabled.load(Ordering::Relaxed);
+    let skip_localhost =
+        !ctx.state.filter_localhost.load(Ordering::Relaxed) && is_localhost_host(host);
+    let should_filter = app_filter_traffic && !skip_localhost;
+    let client_accepts_gzip = parsed
+        .header("accept-encoding")
+        .map(|v| v.to_ascii_lowercase().contains("gzip"))
+        .unwrap_or(false);
+
+    let stealth_on = should_filter && ctx.state.stealth_mode_enabled.load(Ordering::Relaxed);
     let mut params_stripped = false;
     if stealth_on && ctx.state.stealth_config.read().general.strip_url_params {
         let (clean, changed) = FilterEngine::strip_tracking_params(&full_url);
@@ -423,41 +736,60 @@ where
     let req_type = infer_request_type(&parsed);
     let referer = parsed.header("referer").unwrap_or(&full_url);
 
-    if let Some((rule, filter_name, is_tracker, block_type)) =
-        check_all_filters(ctx, host, &full_url, referer, req_type)
-    {
-        record_block(
-            ctx,
-            protocol,
-            &parsed.method,
-            host,
-            &full_url,
-            is_3p,
-            rule,
-            filter_name,
-            is_tracker,
-            block_type,
-            req_headers_map,
-        );
-        write_blocked_http_response(client, req_type).await?;
-        return Ok(());
+    if should_filter {
+        if let Some((rule, filter_name, is_tracker, block_type)) =
+            check_all_filters(ctx, host, &full_url, referer, req_type, parsed.header("accept"))
+        {
+            record_block(
+                ctx,
+                protocol,
+                &parsed.method,
+                host,
+                &full_url,
+                is_3p,
+                rule,
+                filter_name,
+                is_tracker,
+                block_type,
+                req_headers_map,
+                process_name.clone(),
+            );
+            append_har_entry(&ctx.state, &parsed.method, &full_url, 403, 0, process_name.as_deref());
+            write_blocked_http_response(client, req_type).await?;
+            return Ok(());
+        }
     }
 
-    let css = if ctx.state.ad_blocking_enabled.load(Ordering::Relaxed) && req_type == "document" {
+    let css = if should_filter && ctx.state.ad_blocking_enabled.load(Ordering::Relaxed) && req_type == "document" {
         ctx.filter_engine.cosmetic_css_for_url(&full_url)
     } else {
         String::new()
     };
 
-    let want_css_injection = !css.is_empty();
-    let action = if stealth_on || params_stripped || want_css_injection {
+    let matching_scripts: Vec<CompiledUserscript> = if should_filter
+        && req_type == "document"
+        && ctx.state.extensions_enabled.load(Ordering::Relaxed)
+    {
+        ctx.state
+            .active_userscripts
+            .read()
+            .iter()
+            .filter(|s| userscript_matches_url(s, &full_url))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let want_injection = !css.is_empty() || !matching_scripts.is_empty();
+    let action = if stealth_on || params_stripped || want_injection {
         LogAction::Modified
     } else {
         LogAction::Allowed
     };
     let block_type = if params_stripped {
         LogBlockType::RemoveParam
-    } else if want_css_injection {
+    } else if want_injection {
         LogBlockType::Cosmetic
     } else if stealth_on {
         LogBlockType::StealthMode
@@ -465,13 +797,13 @@ where
         LogBlockType::None
     };
 
-    let rewritten = rewrite_request_head(&parsed, host, &ctx.state, want_css_injection);
-    upstream.write_all(rewritten.as_bytes()).await?;
+    let rewritten = rewrite_request_head(&parsed, host, &ctx.state, want_injection);
+    write_head_with_anti_dpi(upstream, &rewritten, &ctx.state).await?;
 
     let mut resp_headers_map = BTreeMap::new();
     let mut size_bytes = 0u64;
 
-    if want_css_injection {
+    if want_injection {
         let resp_head = read_http_head(upstream).await?;
         let resp_str = String::from_utf8_lossy(&resp_head);
         let lower = resp_str.to_ascii_lowercase();
@@ -484,11 +816,37 @@ where
         if is_html && !is_compressed && !lower.contains("transfer-encoding: chunked") {
             let mut body = Vec::new();
             let _ = upstream.read_to_end(&mut body).await;
-            let injected_body = inject_cosmetic_css(&String::from_utf8_lossy(&body), &css);
-            let out_bytes = injected_body.into_bytes();
+            let mut out_bytes = if !css.is_empty() {
+                inject_cosmetic_css(&String::from_utf8_lossy(&body), &css).into_bytes()
+            } else {
+                body
+            };
+            if !matching_scripts.is_empty() {
+                let refs: Vec<&CompiledUserscript> = matching_scripts.iter().collect();
+                out_bytes = inject_userscripts(&out_bytes, &refs);
+                resp_headers_map.insert(
+                    "X-AdGuard-Userscripts".to_string(),
+                    matching_scripts.len().to_string(),
+                );
+            }
+            let mut out_head = if !css.is_empty() {
+                resp_headers_map.insert("X-AdGuard-Cosmetic".to_string(), "injected".to_string());
+                update_content_length(&resp_str, out_bytes.len())
+            } else {
+                update_content_length(&resp_str, out_bytes.len())
+            };
+
+            if ctx.state.compress_http_body.load(Ordering::Relaxed) && client_accepts_gzip {
+                let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+                if encoder.write_all(&out_bytes).is_ok() {
+                    if let Ok(compressed) = encoder.finish() {
+                        out_bytes = compressed;
+                        out_head = add_gzip_encoding_header(&update_content_length(&resp_str, out_bytes.len()));
+                    }
+                }
+            }
+
             size_bytes = out_bytes.len() as u64;
-            let out_head = update_content_length(&resp_str, out_bytes.len());
-            resp_headers_map.insert("X-AdGuard-Cosmetic".to_string(), "injected".to_string());
             client.write_all(out_head.as_bytes()).await?;
             client.write_all(&out_bytes).await?;
         } else {
@@ -499,6 +857,14 @@ where
         let _ = tokio::io::copy_bidirectional(client, upstream).await;
     }
 
+    append_har_entry(
+        &ctx.state,
+        &parsed.method,
+        &full_url,
+        200,
+        size_bytes,
+        process_name.as_deref(),
+    );
     emit_log(
         ctx,
         FilterLogEntry {
@@ -517,7 +883,7 @@ where
                 None
             },
             filter_list: None,
-            process_name: None,
+            process_name,
             status_code: Some(200),
             tls_version: if protocol == LogProtocol::HTTPS {
                 Some("TLSv1.3".to_string())
@@ -545,7 +911,20 @@ fn check_all_filters(
     full_url: &str,
     referer: &str,
     req_type: &str,
+    accept: Option<&str>,
 ) -> Option<(String, String, bool, LogBlockType)> {
+    let block_flash = ctx.state.block_flash.load(Ordering::Relaxed);
+    let block_java = ctx.state.block_java.load(Ordering::Relaxed);
+    if let Some((rule, filter_name)) =
+        is_blocked_plugin_request(full_url, accept, block_flash, block_java)
+    {
+        return Some((
+            rule.to_string(),
+            filter_name.to_string(),
+            false,
+            LogBlockType::UrlFilter,
+        ));
+    }
     if ctx.state.browsing_security_enabled.load(Ordering::Relaxed) {
         if let FilterDecision::Blocked { rule, filter_name, is_tracker, block_type } =
             ctx.filter_engine.check_browsing_security(host)
@@ -584,6 +963,7 @@ fn record_block(
     is_tracker: bool,
     block_type: LogBlockType,
     request_headers: BTreeMap<String, String>,
+    process_name: Option<String>,
 ) {
     if block_type == LogBlockType::Safebrowsing {
         ctx.state.threats_blocked.fetch_add(1, Ordering::Relaxed);
@@ -608,7 +988,7 @@ fn record_block(
             is_third_party,
             rule: Some(rule),
             filter_list: Some(filter_name),
-            process_name: None,
+            process_name,
             status_code: Some(403),
             tls_version: if protocol == LogProtocol::HTTPS {
                 Some("TLSv1.3".to_string())
@@ -893,6 +1273,11 @@ fn update_content_length(resp_head: &str, new_len: usize) -> String {
     format!("{}\r\n\r\n", lines.join("\r\n"))
 }
 
+fn add_gzip_encoding_header(resp_head: &str) -> String {
+    let trimmed = resp_head.trim_end_matches("\r\n");
+    format!("{}\r\nContent-Encoding: gzip\r\n\r\n", trimmed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -928,5 +1313,54 @@ mod tests {
         let css = ".ad-banner { display: none !important; }";
         let out = inject_cosmetic_css(html, css);
         assert!(out.contains("<style data-adguard-rust>.ad-banner { display: none !important; }</style></head>"));
+    }
+
+    #[test]
+    fn evaluates_per_process_app_policy_and_path_exclusions() {
+        let state = ProxyState::new(true, true, true, TrackingProtectionSettings::default());
+        state.exclude_apps_by_path.store(true, Ordering::Relaxed);
+        *state.excluded_app_paths.write() = vec!["\\excluded\\".to_string()];
+
+        let proc_excluded = ProcessInfo {
+            pid: 42,
+            exe_name: "chrome.exe".to_string(),
+            exe_path: "C:\\excluded\\chrome.exe".to_string(),
+        };
+        assert_eq!(
+            evaluate_app_policy(Some(&proc_excluded), &state),
+            (false, false, Some("chrome.exe".to_string()))
+        );
+
+        let proc_chrome = ProcessInfo {
+            pid: 99,
+            exe_name: "chrome.exe".to_string(),
+            exe_path: "C:\\Program Files\\Google\\Chrome\\chrome.exe".to_string(),
+        };
+        let (ft, fh, name) = evaluate_app_policy(Some(&proc_chrome), &state);
+        assert!(ft && fh);
+        assert_eq!(name.as_deref(), Some("chrome.exe"));
+    }
+
+    #[test]
+    fn matches_and_injects_userscripts() {
+        let script = CompiledUserscript {
+            name: "AdGuard Extra".to_string(),
+            match_patterns: vec!["https://*.example.com/*".to_string()],
+            exclude_patterns: vec!["*://admin.example.com/*".to_string()],
+            source: "window.__adgExtra = true;".to_string(),
+        };
+        assert!(userscript_matches_url(&script, "https://news.example.com/article"));
+        assert!(!userscript_matches_url(&script, "https://admin.example.com/panel"));
+
+        let out = inject_userscripts(b"<html><body>Hello</body></html>", &[&script]);
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.contains("<script data-adguard-rust-userscript=\"AdGuard Extra\">window.__adgExtra = true;</script></body>"));
+    }
+
+    #[test]
+    fn blocks_flash_and_java_when_enabled() {
+        assert!(is_blocked_plugin_request("https://site.test/ad.swf?v=1", None, true, false).is_some());
+        assert!(is_blocked_plugin_request("https://site.test/app.jar", None, false, true).is_some());
+        assert!(is_blocked_plugin_request("https://site.test/app.jar", None, true, false).is_none());
     }
 }

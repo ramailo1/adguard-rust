@@ -891,8 +891,11 @@ dependencies = [
  "hickory-proto",
  "parking_lot",
  "reqwest 0.12.28",
+ "rustls",
  "tokio",
+ "tokio-rustls",
  "tracing",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -1586,16 +1589,19 @@ dependencies = [
  "core-types",
  "dashmap",
  "filter-engine",
+ "flate2",
  "httparse",
  "parking_lot",
  "rcgen",
  "rustls",
+ "serde_json",
  "time",
  "tokio",
  "tokio-rustls",
  "tracing",
  "url",
  "webpki-roots 0.26.11",
+ "windows-net",
 ]
 
 [[package]]

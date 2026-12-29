@@ -8,13 +8,17 @@ use hickory_proto::rr::rdata::{A, AAAA};
 use hickory_proto::rr::{RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecodable, BinEncodable};
 use parking_lot::RwLock;
+use rustls::pki_types::ServerName;
+use rustls::ClientConfig;
 use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::UdpSocket;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{broadcast, watch};
+use tokio_rustls::TlsConnector;
 use tracing::{debug, info, warn};
 
 pub type LogSink = Arc<dyn Fn(FilterLogEntry) + Send + Sync>;
@@ -28,6 +32,11 @@ struct CacheEntry {
 pub struct DnsProxyState {
     pub enabled: AtomicBool,
     pub upstream_doh: RwLock<String>,
+    pub fallback_upstreams: RwLock<Vec<String>>,
+    pub timeout_ms: AtomicU64,
+    pub servfail_on_failure: AtomicBool,
+    pub block_ech: AtomicBool,
+    pub parallel_queries: AtomicBool,
     pub blocking_mode: RwLock<DnsBlockingMode>,
     pub custom_ipv4: RwLock<Ipv4Addr>,
     pub custom_ipv6: RwLock<Ipv6Addr>,
@@ -42,6 +51,11 @@ impl DnsProxyState {
         Self {
             enabled: AtomicBool::new(enabled),
             upstream_doh: RwLock::new(upstream_doh),
+            fallback_upstreams: RwLock::new(vec!["udp://1.1.1.1:53".to_string()]),
+            timeout_ms: AtomicU64::new(5000),
+            servfail_on_failure: AtomicBool::new(false),
+            block_ech: AtomicBool::new(false),
+            parallel_queries: AtomicBool::new(false),
             blocking_mode: RwLock::new(DnsBlockingMode::UnspecifiedAddress),
             custom_ipv4: RwLock::new(Ipv4Addr::UNSPECIFIED),
             custom_ipv6: RwLock::new(Ipv6Addr::UNSPECIFIED),
@@ -51,6 +65,72 @@ impl DnsProxyState {
             next_log_id: AtomicU64::new(1),
         }
     }
+}
+
+/// Parsed DNS upstream protocol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpstreamTarget {
+    Doh(String),
+    Dot { host: String, port: u16 },
+    Udp(SocketAddr),
+}
+
+/// Parses a DNS server address (`https://`, `tls://`, `quic://`, `h3://`, `udp://`, IP, or `system`).
+pub fn parse_upstream_target(raw: &str) -> UpstreamTarget {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("system") {
+        return UpstreamTarget::Udp(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return UpstreamTarget::Doh(trimmed.to_string());
+    }
+    if lower.starts_with("h3://") {
+        let rest = &trimmed[5..];
+        return UpstreamTarget::Doh(format!("https://{rest}"));
+    }
+    if lower.starts_with("tls://") || lower.starts_with("quic://") {
+        let rest = if lower.starts_with("tls://") {
+            &trimmed[6..]
+        } else {
+            &trimmed[7..]
+        };
+        let authority = rest.split('/').next().unwrap_or(rest);
+        let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
+            (h.to_string(), p.parse::<u16>().unwrap_or(853))
+        } else {
+            (authority.to_string(), 853)
+        };
+        return UpstreamTarget::Dot { host, port };
+    }
+    let udp_part = if lower.starts_with("udp://") {
+        &trimmed[6..]
+    } else {
+        trimmed
+    };
+    if let Ok(sock) = udp_part.parse::<SocketAddr>() {
+        return UpstreamTarget::Udp(sock);
+    }
+    if let Ok(ip) = udp_part.parse::<IpAddr>() {
+        return UpstreamTarget::Udp(SocketAddr::new(ip, 53));
+    }
+    UpstreamTarget::Udp(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53))
+}
+
+/// Strips HTTPS (65) and SVCB (64) records from DNS answer/additional sections to block ECH.
+pub fn strip_ech_records(wire_response: &[u8]) -> Vec<u8> {
+    let Ok(mut msg) = Message::from_bytes(wire_response) else {
+        return wire_response.to_vec();
+    };
+    let is_ech_rr = |r: &Record| matches!(r.record_type(), RecordType::HTTPS | RecordType::SVCB);
+    let before = msg.answers().len() + msg.additionals().len();
+    msg.answers_mut().retain(|r| !is_ech_rr(r));
+    msg.additionals_mut().retain(|r| !is_ech_rr(r));
+    let after = msg.answers().len() + msg.additionals().len();
+    if before == after {
+        return wire_response.to_vec();
+    }
+    msg.to_bytes().unwrap_or_else(|_| wire_response.to_vec())
 }
 
 /// Async local DNS proxy with filter-engine blocking, configurable blocking mode, TTL cache, and DoH upstream.
@@ -239,8 +319,71 @@ pub(crate) async fn handle_dns_packet(
         }
     }
 
-    let upstream = state.upstream_doh.read().clone();
-    let resp_bytes = forward_doh(client, &upstream, raw_query).await?;
+    let primary = state.upstream_doh.read().clone();
+    let mut upstreams = vec![primary];
+    for fb in state.fallback_upstreams.read().iter() {
+        if !fb.trim().is_empty() && !upstreams.contains(fb) {
+            upstreams.push(fb.clone());
+        }
+    }
+    let timeout = Duration::from_millis(state.timeout_ms.load(Ordering::Relaxed).clamp(500, 30_000));
+    let parallel = state.parallel_queries.load(Ordering::Relaxed);
+
+    let raw_resp = if parallel && upstreams.len() > 1 {
+        let mut set = tokio::task::JoinSet::new();
+        for u in upstreams {
+            let c = client.clone();
+            let qbytes = raw_query.to_vec();
+            set.spawn(async move {
+                tokio::time::timeout(timeout, forward_upstream(&c, &u, &qbytes)).await
+            });
+        }
+        let mut found = None;
+        while let Some(res) = set.join_next().await {
+            if let Ok(Ok(Ok(bytes))) = res {
+                found = Some(bytes);
+                set.abort_all();
+                break;
+            }
+        }
+        match found {
+            Some(b) => Ok(b),
+            None => Err(anyhow::anyhow!("All parallel DNS upstreams failed")),
+        }
+    } else {
+        let mut last_err = anyhow::anyhow!("No DNS upstreams configured");
+        let mut found = None;
+        for u in upstreams {
+            match tokio::time::timeout(timeout, forward_upstream(client, &u, raw_query)).await {
+                Ok(Ok(bytes)) => {
+                    found = Some(bytes);
+                    break;
+                }
+                Ok(Err(e)) => last_err = e,
+                Err(_) => last_err = anyhow::anyhow!("DNS upstream {} timed out", u),
+            }
+        }
+        match found {
+            Some(b) => Ok(b),
+            None => Err(last_err),
+        }
+    };
+
+    let resp_bytes = match raw_resp {
+        Ok(b) => {
+            if state.block_ech.load(Ordering::Relaxed) {
+                strip_ech_records(&b)
+            } else {
+                b
+            }
+        }
+        Err(e) => {
+            if state.servfail_on_failure.load(Ordering::Relaxed) {
+                return build_servfail(&query);
+            }
+            return Err(e);
+        }
+    };
 
     let ttl_secs = Message::from_bytes(&resp_bytes)
         .ok()
@@ -286,6 +429,63 @@ pub(crate) async fn handle_dns_packet(
     );
 
     Ok(resp_bytes)
+}
+
+async fn forward_upstream(
+    client: &reqwest::Client,
+    upstream: &str,
+    wire_query: &[u8],
+) -> anyhow::Result<Vec<u8>> {
+    match parse_upstream_target(upstream) {
+        UpstreamTarget::Doh(url) => forward_doh(client, &url, wire_query).await,
+        UpstreamTarget::Dot { host, port } => forward_dot(&host, port, wire_query).await,
+        UpstreamTarget::Udp(addr) => forward_udp(addr, wire_query).await,
+    }
+}
+
+async fn forward_udp(addr: SocketAddr, wire_query: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let bind_addr: SocketAddr = if addr.is_ipv4() {
+        "0.0.0.0:0".parse().unwrap()
+    } else {
+        "[::]:0".parse().unwrap()
+    };
+    let sock = UdpSocket::bind(bind_addr).await?;
+    sock.send_to(wire_query, addr).await?;
+    let mut buf = vec![0u8; 4096];
+    let (n, _) = sock.recv_from(&mut buf).await?;
+    buf.truncate(n);
+    Ok(buf)
+}
+
+async fn forward_dot(host: &str, port: u16, wire_query: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let tls_cfg = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let connector = TlsConnector::from(Arc::new(tls_cfg));
+
+    let tcp = TcpStream::connect((host, port)).await?;
+    let server_name = ServerName::try_from(host.to_string())
+        .map_err(|_| anyhow::anyhow!("Invalid DoT server name: {}", host))?;
+    let mut tls = connector.connect(server_name, tcp).await?;
+
+    // RFC 7858: 2-byte big-endian length prefix before DNS wire message.
+    let len_prefix = (wire_query.len() as u16).to_be_bytes();
+    tls.write_all(&len_prefix).await?;
+    tls.write_all(wire_query).await?;
+    tls.flush().await?;
+
+    let mut resp_len_buf = [0u8; 2];
+    tls.read_exact(&mut resp_len_buf).await?;
+    let resp_len = u16::from_be_bytes(resp_len_buf) as usize;
+    let mut resp = vec![0u8; resp_len];
+    tls.read_exact(&mut resp).await?;
+    Ok(resp)
 }
 
 async fn forward_doh(
@@ -451,5 +651,57 @@ mod tests {
             Some(RData::A(ip)) => assert_eq!(ip.0, Ipv4Addr::UNSPECIFIED),
             other => panic!("Expected 0.0.0.0, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn parses_all_dns_upstream_protocols() {
+        assert_eq!(
+            parse_upstream_target("https://dns.adguard-dns.com/dns-query"),
+            UpstreamTarget::Doh("https://dns.adguard-dns.com/dns-query".to_string())
+        );
+        assert_eq!(
+            parse_upstream_target("tls://dns.adguard-dns.com"),
+            UpstreamTarget::Dot {
+                host: "dns.adguard-dns.com".to_string(),
+                port: 853
+            }
+        );
+        assert_eq!(
+            parse_upstream_target("quic://dns.adguard-dns.com:853"),
+            UpstreamTarget::Dot {
+                host: "dns.adguard-dns.com".to_string(),
+                port: 853
+            }
+        );
+        assert_eq!(
+            parse_upstream_target("1.1.1.1"),
+            UpstreamTarget::Udp("1.1.1.1:53".parse().unwrap())
+        );
+        assert_eq!(
+            parse_upstream_target("system"),
+            UpstreamTarget::Udp("1.1.1.1:53".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn strip_ech_records_removes_https_and_svcb_rrs() {
+        use hickory_proto::rr::rdata::HTTPS;
+        let mut msg = Message::new();
+        msg.set_id(77);
+        msg.set_message_type(MessageType::Response);
+        let name = Name::from_str("example.com.").unwrap();
+        msg.add_answer(Record::from_rdata(
+            name.clone(),
+            60,
+            RData::A(A(Ipv4Addr::new(93, 184, 216, 34))),
+        ));
+        let svcb = hickory_proto::rr::rdata::SVCB::new(1, name.clone(), vec![]);
+        msg.add_answer(Record::from_rdata(name, 60, RData::HTTPS(HTTPS(svcb))));
+        let bytes = msg.to_bytes().unwrap();
+
+        let stripped = strip_ech_records(&bytes);
+        let parsed = Message::from_bytes(&stripped).unwrap();
+        assert_eq!(parsed.answers().len(), 1);
+        assert_eq!(parsed.answers()[0].record_type(), RecordType::A);
     }
 }
