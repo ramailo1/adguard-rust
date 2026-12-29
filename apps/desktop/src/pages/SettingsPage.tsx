@@ -14,7 +14,6 @@ import {
 import { api } from "../api";
 import { Toggle } from "../components/UiPrimitives";
 import type {
-  DriverPreference,
   EntireSettings,
   FilterEvCertificateMode,
   InterceptionStatus,
@@ -167,11 +166,9 @@ export function SettingsPage({
       : "Do not filter";
 
   const driverLabel =
-    config.network.driver_preference === "WinDivert"
-      ? "WinDivert (Rust Transparent)"
-      : config.network.driver_preference === "SockFilter"
-      ? "SockFilter (Experimental)"
-      : config.network.driver_preference;
+    config.network.interception_mode === "SystemProxy"
+      ? "Windows System Proxy"
+      : "WinDivert (WFP Transparent)";
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -789,35 +786,95 @@ export function SettingsPage({
           <button onClick={() => setNetSub("main")} className="flex items-center gap-1.5 text-slate-400 hover:text-white">
             <ArrowLeft className="h-3.5 w-3.5" /> Back to Network
           </button>
-          <div className="rounded-xl border border-adguard-border bg-adguard-surface p-5 space-y-3">
+          <div className="rounded-xl border border-adguard-border bg-adguard-surface p-5 space-y-4">
             <h2 className="text-lg font-bold text-white">Network driver</h2>
-            {(
-              [
-                ["WinDivert", "WinDivert (Rust Transparent)", "User-mode transparent packet redirection without custom kernel driver crashes."],
-                ["SockFilter", "SockFilter (Experimental)", "Network driver developed by AdGuard."],
-                ["Wfp", "WFP", "Network driver from Microsoft for Windows 8 and newer."],
-                ["Tdi", "TDI", "Outdated networking interface from Microsoft — support ends soon."],
-              ] as [DriverPreference, string, string][]
-            ).map(([drv, title, desc]) => (
-              <label key={drv} className="flex cursor-pointer items-start gap-3 rounded-lg bg-adguard-bg/60 px-4 py-3">
+
+            {/* Active Working Engines */}
+            <div className="space-y-2.5">
+              <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-adguard-border/70 bg-adguard-bg/60 px-4 py-3 hover:border-adguard-emerald/50 transition">
                 <input
                   type="radio"
                   name="driverPref"
-                  checked={config.network.driver_preference === drv}
+                  checked={config.network.interception_mode === "WinDivert"}
                   onChange={() =>
                     onUpdateConfig({
                       ...config,
-                      network: { ...config.network, driver_preference: drv },
+                      network: {
+                        ...config.network,
+                        interception_mode: "WinDivert",
+                        driver_preference: "WinDivert",
+                        use_as_http_proxy: false,
+                      },
                     })
                   }
                   className="mt-0.5 accent-adguard-emerald"
                 />
                 <div>
-                  <div className="font-semibold text-white">{title}</div>
-                  <div className="text-slate-400">{desc}</div>
+                  <div className="font-semibold text-white">WinDivert (WFP Transparent)</div>
+                  <div className="text-slate-400">
+                    System-wide transparent packet interception via Microsoft-signed WinDivert WFP driver. Requires Administrator privileges.
+                  </div>
                 </div>
               </label>
-            ))}
+
+              <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-adguard-border/70 bg-adguard-bg/60 px-4 py-3 hover:border-adguard-emerald/50 transition">
+                <input
+                  type="radio"
+                  name="driverPref"
+                  checked={config.network.interception_mode === "SystemProxy"}
+                  onChange={() =>
+                    onUpdateConfig({
+                      ...config,
+                      network: {
+                        ...config.network,
+                        interception_mode: "SystemProxy",
+                        use_as_http_proxy: true,
+                      },
+                    })
+                  }
+                  className="mt-0.5 accent-adguard-emerald"
+                />
+                <div>
+                  <div className="font-semibold text-white">Windows System Proxy</div>
+                  <div className="text-slate-400">
+                    Routes HTTP/HTTPS traffic through the local proxy without requiring Administrator privileges.
+                  </div>
+                </div>
+              </label>
+            </div>
+
+            {/* Blurred Coming Soon Kernel Drivers */}
+            <div className="relative overflow-hidden rounded-xl border border-adguard-border bg-adguard-bg/40">
+              <div
+                aria-hidden="true"
+                className="space-y-2.5 p-3 blur-[2.5px] opacity-45 pointer-events-none select-none"
+              >
+                {[
+                  ["SockFilter", "Network driver developed by AdGuard."],
+                  ["WFP Kernel Callout", "Custom kernel-mode Windows Filtering Platform callout driver."],
+                  ["TDI", "Legacy Transport Driver Interface for older Windows versions."],
+                ].map(([title, desc]) => (
+                  <label
+                    key={title}
+                    className="flex items-start gap-3 rounded-lg bg-adguard-surface/60 px-4 py-3"
+                  >
+                    <input type="radio" disabled className="mt-0.5" />
+                    <div>
+                      <div className="font-semibold text-white">{title}</div>
+                      <div className="text-slate-400">{desc}</div>
+                    </div>
+                  </label>
+                ))}
+              </div>
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-adguard-bg/45 backdrop-blur-[1px] cursor-not-allowed">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-adguard-emerald/40 bg-adguard-surface/95 px-3.5 py-1 text-xs font-semibold text-adguard-emerald shadow-sm">
+                  <Clock className="h-3.5 w-3.5" /> Coming Soon
+                </span>
+                <span className="px-6 text-center text-[11px] text-slate-300">
+                  Requires signed kernel drivers — available in a future update
+                </span>
+              </div>
+            </div>
           </div>
         </div>
       )}
