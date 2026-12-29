@@ -11,9 +11,31 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
+
+const TRAY_ICON_ACTIVE: &[u8] = include_bytes!("../icons/tray-active.png");
+const TRAY_ICON_DISABLED: &[u8] = include_bytes!("../icons/tray-disabled.png");
+
+fn update_tray_icon(app: &AppHandle, active: bool) {
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let bytes = if active {
+            TRAY_ICON_ACTIVE
+        } else {
+            TRAY_ICON_DISABLED
+        };
+        if let Ok(img) = tauri::image::Image::from_bytes(bytes) {
+            let _ = tray.set_icon(Some(img));
+        }
+        let tip = if active {
+            "AdGuard Rust — Protection enabled"
+        } else {
+            "AdGuard Rust — Protection disabled"
+        };
+        let _ = tray.set_tooltip(Some(tip));
+    }
+}
 
 /// Thin facade that routes every command either to the standalone `adguard-rust-svc`
 /// Windows Named Pipe daemon (two-process mode) or to an embedded `CoreDaemon` fallback.
@@ -79,12 +101,14 @@ async fn get_config(state: State<'_, AppState>) -> Result<EntireSettings, String
 
 #[tauri::command]
 async fn update_config(
+    app: AppHandle,
     state: State<'_, AppState>,
     config: EntireSettings,
 ) -> Result<InterceptionStatus, String> {
     match state.backend.call(IpcRequest::UpdateConfig(config)).await {
         IpcResponse::Status(mut s) => {
             s.service_mode = state.backend.service_mode();
+            update_tray_icon(&app, s.active);
             Ok(s)
         }
         other => Err(map_err(other)),
@@ -93,6 +117,7 @@ async fn update_config(
 
 #[tauri::command]
 async fn toggle_protection(
+    app: AppHandle,
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<InterceptionStatus, String> {
@@ -103,6 +128,7 @@ async fn toggle_protection(
     {
         IpcResponse::Status(mut s) => {
             s.service_mode = state.backend.service_mode();
+            update_tray_icon(&app, s.active);
             Ok(s)
         }
         other => Err(map_err(other)),
@@ -497,10 +523,11 @@ pub fn run() {
             )?;
 
             let tray_backend = backend_setup.clone();
-            let _tray = TrayIconBuilder::new()
-                .icon(app.default_window_icon().unwrap().clone())
+            let initial_tray_icon = tauri::image::Image::from_bytes(TRAY_ICON_ACTIVE)?;
+            let _tray = TrayIconBuilder::with_id("main-tray")
+                .icon(initial_tray_icon)
                 .menu(&menu)
-                .tooltip("AdGuard Rust")
+                .tooltip("AdGuard Rust — Protection enabled")
                 .on_menu_event(move |app, event| {
                     let b = tray_backend.clone();
                     let h = app.clone();
@@ -525,6 +552,7 @@ pub fn run() {
                                         .call(IpcRequest::ToggleProtection { enabled: !st.active })
                                         .await
                                     {
+                                        update_tray_icon(&h, next.active);
                                         let _ = h.emit("status-updated", &next);
                                     }
                                 }
