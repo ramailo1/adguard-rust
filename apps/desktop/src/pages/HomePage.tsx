@@ -1,6 +1,5 @@
 import {
   AlertCircle,
-  CheckCircle2,
   EyeOff,
   Globe,
   Lock,
@@ -50,7 +49,49 @@ export function HomePage({
   const filtersReady = config.adblocking.filter_lists.some(
     (f) => f.enabled && f.last_updated_ms !== null && f.rule_count > 0
   );
-  const setupIncomplete = !interceptionReady || !caReady || !filtersReady;
+  const missingSetupItems: {
+    id: string;
+    title: string;
+    desc: string;
+    actionLabel: string;
+    onAction: () => void;
+    disabled?: boolean;
+  }[] = [];
+
+  if (!interceptionReady) {
+    missingSetupItems.push({
+      id: "interception",
+      title: "Traffic Interception",
+      desc: "Enable System Proxy or run as Administrator for WinDivert",
+      actionLabel: "Use System Proxy",
+      onAction: () =>
+        onUpdateConfig({
+          ...config,
+          network: { ...config.network, interception_mode: "SystemProxy" },
+        }),
+    });
+  }
+
+  if (!caReady) {
+    missingSetupItems.push({
+      id: "ca",
+      title: "HTTPS Root CA Certificate",
+      desc: "Install local certificate to filter HTTPS traffic",
+      actionLabel: "Install Certificate",
+      onAction: onInstallCa,
+    });
+  }
+
+  if (!filtersReady) {
+    missingSetupItems.push({
+      id: "filters",
+      title: "Filter Lists",
+      desc: "Download filter rules for full ad and tracker blocking",
+      actionLabel: updatingFilters ? "Downloading..." : "Download Filters",
+      onAction: onUpdateFilters,
+      disabled: updatingFilters,
+    });
+  }
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -153,113 +194,38 @@ export function HomePage({
         </button>
       </div>
 
-      {/* Complete Your Setup Checklist */}
-      {setupIncomplete && (
-        <div className="rounded-xl border border-amber-500/30 bg-adguard-surface p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-bold text-white">
-                Complete Your Setup for Full Protection
-              </h2>
-              <p className="text-xs text-slate-400">
-                Finish the items below so live HTTP/HTTPS/DNS filtering works across Windows.
-              </p>
+      {/* Complete Setup (only shows missing items; hides automatically when ready) */}
+      {missingSetupItems.length > 0 && (
+        <div className="overflow-hidden rounded-2xl border border-amber-500/25 bg-adguard-surface">
+          <div className="flex items-center justify-between border-b border-adguard-border/70 px-5 py-3">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 text-amber-400" />
+              <h2 className="text-sm font-semibold text-white">Complete Setup</h2>
             </div>
+            <span className="rounded-full bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
+              {missingSetupItems.length} remaining
+            </span>
           </div>
-          <div className="space-y-2 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-adguard-bg/60 px-4 py-2.5">
-              <div className="flex items-center gap-2.5">
-                {interceptionReady ? (
-                  <CheckCircle2 className="h-4 w-4 text-adguard-emerald" />
-                ) : (
-                  <AlertCircle className="h-4 w-4 text-amber-400" />
-                )}
-                <div>
-                  <span className="font-semibold text-white">Traffic Interception</span>
-                  <span className="ml-2 text-slate-400">
-                    {interceptionReady
-                      ? "Active"
-                      : "WinDivert requires WinDivert64.sys + Admin, or use System Proxy"}
-                  </span>
+          <div className="divide-y divide-adguard-border/60">
+            {missingSetupItems.map((item) => (
+              <div
+                key={item.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-white">{item.title}</div>
+                  <div className="mt-0.5 text-slate-400">{item.desc}</div>
                 </div>
-              </div>
-              {!interceptionReady && (
                 <button
-                  onClick={() =>
-                    onUpdateConfig({
-                      ...config,
-                      network: { ...config.network, interception_mode: "SystemProxy" },
-                    })
-                  }
-                  className="rounded-lg bg-adguard-emerald px-3 py-1 font-semibold text-white hover:bg-adguard-emerald-hover"
+                  type="button"
+                  onClick={item.onAction}
+                  disabled={item.disabled}
+                  className="shrink-0 rounded-lg bg-adguard-emerald px-3.5 py-1.5 font-semibold text-white transition hover:bg-adguard-emerald-hover disabled:opacity-60"
                 >
-                  Switch to System Proxy
+                  {item.actionLabel}
                 </button>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-adguard-bg/60 px-4 py-2.5">
-              <div className="flex items-center gap-2.5">
-                {caReady ? (
-                  <CheckCircle2 className="h-4 w-4 text-adguard-emerald" />
-                ) : (
-                  <AlertCircle className="h-4 w-4 text-amber-400" />
-                )}
-                <div>
-                  <span className="font-semibold text-white">HTTPS Root CA Certificate</span>
-                  <span className="ml-2 text-slate-400">
-                    {caReady
-                      ? "Trusted"
-                      : "Required to inspect HTTPS ads & inject cosmetic CSS"}
-                  </span>
-                </div>
               </div>
-              {!caReady && (
-                <button
-                  onClick={onInstallCa}
-                  className="rounded-lg bg-adguard-emerald px-3 py-1 font-semibold text-white hover:bg-adguard-emerald-hover"
-                >
-                  Install Certificate
-                </button>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-adguard-bg/60 px-4 py-2.5">
-              <div className="flex items-center gap-2.5">
-                {filtersReady ? (
-                  <CheckCircle2 className="h-4 w-4 text-adguard-emerald" />
-                ) : (
-                  <AlertCircle className="h-4 w-4 text-amber-400" />
-                )}
-                <div>
-                  <span className="font-semibold text-white">Filter Lists Downloaded</span>
-                  <span className="ml-2 text-slate-400">
-                    {filtersReady
-                      ? "Loaded from disk cache"
-                      : "Using small built-in starter rules until updated"}
-                  </span>
-                </div>
-              </div>
-              {!filtersReady && (
-                <button
-                  onClick={onUpdateFilters}
-                  disabled={updatingFilters}
-                  className="rounded-lg bg-adguard-emerald px-3 py-1 font-semibold text-white hover:bg-adguard-emerald-hover disabled:opacity-60"
-                >
-                  {updatingFilters ? "Downloading..." : "Download Filters"}
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-2 rounded-lg bg-adguard-bg/40 px-4 py-2 text-[11px] text-slate-400">
-              <span>
-                <strong className="text-slate-300">Browser Assistant Extension:</strong>{" "}
-                Native Messaging host linking to the browser extension is not yet wired in v0.1 (planned for v0.2).
-              </span>
-              <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
-                Roadmap
-              </span>
-            </div>
+            ))}
           </div>
         </div>
       )}
