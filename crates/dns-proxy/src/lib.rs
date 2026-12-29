@@ -1,3 +1,7 @@
+pub mod dnscrypt;
+pub mod doq;
+pub mod stamp;
+
 use core_types::{
     now_ms, DnsBlockingMode, FilterDecision, FilterLogEntry, LogAction, LogBlockType, LogProtocol,
 };
@@ -37,6 +41,8 @@ pub struct DnsProxyState {
     pub servfail_on_failure: AtomicBool,
     pub block_ech: AtomicBool,
     pub parallel_queries: AtomicBool,
+    pub excluded_wifi_ssids: RwLock<Vec<String>>,
+    cached_ssid: RwLock<(Option<String>, Instant)>,
     pub blocking_mode: RwLock<DnsBlockingMode>,
     pub custom_ipv4: RwLock<Ipv4Addr>,
     pub custom_ipv6: RwLock<Ipv6Addr>,
@@ -56,6 +62,8 @@ impl DnsProxyState {
             servfail_on_failure: AtomicBool::new(false),
             block_ech: AtomicBool::new(false),
             parallel_queries: AtomicBool::new(false),
+            excluded_wifi_ssids: RwLock::new(Vec::new()),
+            cached_ssid: RwLock::new((None, Instant::now() - Duration::from_secs(60))),
             blocking_mode: RwLock::new(DnsBlockingMode::UnspecifiedAddress),
             custom_ipv4: RwLock::new(Ipv4Addr::UNSPECIFIED),
             custom_ipv6: RwLock::new(Ipv6Addr::UNSPECIFIED),
@@ -72,16 +80,28 @@ impl DnsProxyState {
 pub enum UpstreamTarget {
     Doh(String),
     Dot { host: String, port: u16 },
+    Doq { host: String, port: u16 },
+    DnsCrypt(stamp::DnsCryptStamp),
     Udp(SocketAddr),
 }
 
-/// Parses a DNS server address (`https://`, `tls://`, `quic://`, `h3://`, `udp://`, IP, or `system`).
+/// Parses a DNS server address (`https://`, `tls://`, `quic://`, `sdns://`, `h3://`, `udp://`, IP, or `system`).
 pub fn parse_upstream_target(raw: &str) -> UpstreamTarget {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("system") {
         return UpstreamTarget::Udp(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53));
     }
     let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("sdns://") {
+        if let Ok(decoded) = stamp::parse_sdns_stamp(trimmed) {
+            return match decoded {
+                stamp::DecodedStamp::DnsCrypt(c) => UpstreamTarget::DnsCrypt(c),
+                stamp::DecodedStamp::Doh(u) => UpstreamTarget::Doh(u),
+                stamp::DecodedStamp::Dot { host, port } => UpstreamTarget::Dot { host, port },
+                stamp::DecodedStamp::Doq { host, port } => UpstreamTarget::Doq { host, port },
+            };
+        }
+    }
     if lower.starts_with("https://") {
         return UpstreamTarget::Doh(trimmed.to_string());
     }
@@ -89,12 +109,18 @@ pub fn parse_upstream_target(raw: &str) -> UpstreamTarget {
         let rest = &trimmed[5..];
         return UpstreamTarget::Doh(format!("https://{rest}"));
     }
-    if lower.starts_with("tls://") || lower.starts_with("quic://") {
-        let rest = if lower.starts_with("tls://") {
-            &trimmed[6..]
+    if lower.starts_with("quic://") {
+        let rest = &trimmed[7..];
+        let authority = rest.split('/').next().unwrap_or(rest);
+        let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
+            (h.to_string(), p.parse::<u16>().unwrap_or(853))
         } else {
-            &trimmed[7..]
+            (authority.to_string(), 853)
         };
+        return UpstreamTarget::Doq { host, port };
+    }
+    if lower.starts_with("tls://") {
+        let rest = &trimmed[6..];
         let authority = rest.split('/').next().unwrap_or(rest);
         let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
             (h.to_string(), p.parse::<u16>().unwrap_or(853))
@@ -266,7 +292,25 @@ pub(crate) async fn handle_dns_packet(
         .iter()
         .any(|ex| domain == *ex || domain.ends_with(&format!(".{}", ex)));
 
-    if state.enabled.load(Ordering::Relaxed) && !is_excluded {
+    let is_wifi_excluded = {
+        let excluded_ssids = state.excluded_wifi_ssids.read();
+        if excluded_ssids.is_empty() {
+            false
+        } else {
+            let ssid = {
+                let mut cached = state.cached_ssid.write();
+                if cached.1.elapsed() >= Duration::from_secs(30) {
+                    cached.0 = windows_net::current_wifi_ssid();
+                    cached.1 = Instant::now();
+                }
+                cached.0.clone()
+            };
+            ssid.map(|s| excluded_ssids.iter().any(|ex| ex.eq_ignore_ascii_case(&s)))
+                .unwrap_or(false)
+        }
+    };
+
+    if state.enabled.load(Ordering::Relaxed) && !is_excluded && !is_wifi_excluded {
         if let FilterDecision::Blocked {
             rule,
             filter_name,
@@ -439,6 +483,8 @@ async fn forward_upstream(
     match parse_upstream_target(upstream) {
         UpstreamTarget::Doh(url) => forward_doh(client, &url, wire_query).await,
         UpstreamTarget::Dot { host, port } => forward_dot(&host, port, wire_query).await,
+        UpstreamTarget::Doq { host, port } => doq::forward_doq(&host, port, wire_query).await,
+        UpstreamTarget::DnsCrypt(stamp) => dnscrypt::forward_dnscrypt(&stamp, wire_query).await,
         UpstreamTarget::Udp(addr) => forward_udp(addr, wire_query).await,
     }
 }
@@ -668,7 +714,7 @@ mod tests {
         );
         assert_eq!(
             parse_upstream_target("quic://dns.adguard-dns.com:853"),
-            UpstreamTarget::Dot {
+            UpstreamTarget::Doq {
                 host: "dns.adguard-dns.com".to_string(),
                 port: 853
             }

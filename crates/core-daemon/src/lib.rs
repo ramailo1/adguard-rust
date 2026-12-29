@@ -25,8 +25,8 @@ use tokio::sync::{broadcast, watch};
 use tracing::{info, warn};
 use updater::{UpdaterService, CURRENT_APP_VERSION};
 use windows_net::{
-    install_ca_cert, is_ca_installed, is_elevated, set_run_on_startup, uninstall_ca_cert,
-    SystemProxyGuard, WinDivertConfig, WinDivertHandle,
+    install_ca_cert, is_ca_installed, is_elevated, set_abp_protocol_handler, set_run_on_startup,
+    uninstall_ca_cert, SystemProxyGuard, WinDivertConfig, WinDivertHandle,
 };
 
 const MAX_LOG_ENTRIES: usize = 2000;
@@ -76,6 +76,10 @@ impl CoreDaemon {
         let config = load_config(&data_dir);
         let ca = Arc::new(CertificateAuthority::load_or_create(&data_dir.join("certs"))?);
         let filter_engine = Arc::new(build_engine_from_disk(&data_dir, &config));
+        if let Ok(sb_raw) = fs::read_to_string(data_dir.join("filters").join("browsing-security-db.txt")) {
+            let n = filter_engine.load_threat_domains(&sb_raw);
+            info!("Loaded {} Browsing Security threat domains from cache", n);
+        }
         let auth = Arc::new(AuthLicenseService::demo(data_dir.clone()));
         let updater = Arc::new(UpdaterService::new(None, config.application.update_channel));
 
@@ -384,6 +388,7 @@ impl CoreDaemon {
                     http_port: cfg.network.http_proxy_port,
                     https_port: cfg.network.https_proxy_port,
                     dns_port: cfg.dns.dns_port,
+                    block_quic: cfg.advanced.enable_http3_filtering,
                 };
                 match WinDivertHandle::start(wd_cfg, self.nat_table.clone(), self.bypass_ports.clone()) {
                     Ok(handle) => {
@@ -741,13 +746,31 @@ impl CoreDaemon {
             updated_regional.push(reg);
         }
 
-        // Also report Browsing Security DB & Extensions status.
-        results.push(EntityUpdateResult {
-            entity_type: EntityType::BrowsingSecurityDatabase,
-            name: "Browsing Security Threat Database".to_string(),
-            version: Some("built-in v0.1".to_string()),
-            status: EntityUpdateStatus::UpToDate,
-        });
+        // Download & reload live Browsing Security threat database.
+        let sb_feed_url = "https://phishing.army/download/phishing_army_blocklist_extended.txt";
+        let sb_path = filters_dir.join("browsing-security-db.txt");
+        match client.get(sb_feed_url).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(text) = resp.text().await {
+                    let _ = fs::write(&sb_path, &text);
+                    let loaded_count = self.filter_engine.load_threat_domains(&text);
+                    results.push(EntityUpdateResult {
+                        entity_type: EntityType::BrowsingSecurityDatabase,
+                        name: "Browsing Security Threat Database".to_string(),
+                        version: Some(format!("{} domains", loaded_count)),
+                        status: EntityUpdateStatus::SuccessfullyUpdated,
+                    });
+                }
+            }
+            _ => {
+                results.push(EntityUpdateResult {
+                    entity_type: EntityType::BrowsingSecurityDatabase,
+                    name: "Browsing Security Threat Database".to_string(),
+                    version: Some("live prefix API active".to_string()),
+                    status: EntityUpdateStatus::UpToDate,
+                });
+            }
+        }
 
         let cfg_clone = {
             let mut cfg = self.config.write();
@@ -904,6 +927,34 @@ impl CoreDaemon {
             .anti_dpi_increase_first_packet_size
             .store(cfg.advanced.anti_dpi_increase_first_packet_size, Ordering::Relaxed);
         self.proxy_state
+            .tcp_keepalive_enabled
+            .store(cfg.advanced.tcp_keepalive_enabled, Ordering::Relaxed);
+        self.proxy_state.tcp_keepalive_idle_secs.store(
+            if cfg.advanced.tcp_keepalive_idle_secs > 0 {
+                cfg.advanced.tcp_keepalive_idle_secs as u64
+            } else {
+                60
+            },
+            Ordering::Relaxed,
+        );
+        self.proxy_state.tcp_keepalive_interval_secs.store(
+            if cfg.advanced.tcp_keepalive_timeout_secs > 0 {
+                cfg.advanced.tcp_keepalive_timeout_secs as u64
+            } else {
+                15
+            },
+            Ordering::Relaxed,
+        );
+        self.proxy_state
+            .enforce_ct
+            .store(cfg.advanced.enforce_certificate_transparency, Ordering::Relaxed);
+        self.proxy_state
+            .enable_ocsp
+            .store(cfg.advanced.enable_ocsp_check, Ordering::Relaxed);
+        self.proxy_state
+            .enable_ech
+            .store(cfg.advanced.enable_ech, Ordering::Relaxed);
+        self.proxy_state
             .har_enabled
             .store(cfg.advanced.enable_har_writing, Ordering::Relaxed);
         *self.proxy_state.har_path.write() = Some(self.data_dir.join("har").join("capture.har.jsonl"));
@@ -931,6 +982,7 @@ impl CoreDaemon {
         }
 
         let _ = set_run_on_startup(cfg.application.run_on_startup);
+        let _ = set_abp_protocol_handler(cfg.advanced.abp_subscribe_intercept);
     }
 }
 
@@ -957,6 +1009,7 @@ fn sync_dns_state(dns: &dns_proxy::DnsProxyState, cfg: &EntireSettings) {
         .store(cfg.advanced.block_ech, Ordering::Relaxed);
     dns.parallel_queries
         .store(cfg.advanced.enable_parallel_upstream_queries, Ordering::Relaxed);
+    *dns.excluded_wifi_ssids.write() = cfg.advanced.dns_excluded_wifi_ssids.clone();
     *dns.blocking_mode.write() = cfg.advanced.dns_adblock_blocking_mode;
     *dns.exclusions.write() = cfg.advanced.dns_exclusions.clone();
 }

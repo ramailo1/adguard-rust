@@ -1,3 +1,5 @@
+pub mod safebrowsing;
+
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
 use adblock::Engine;
@@ -88,6 +90,7 @@ struct EngineState {
 /// High-performance AdGuard/EasyList/uBO-compatible filtering engine backed by Brave's `adblock-rust`.
 pub struct FilterEngine {
     state: RwLock<EngineState>,
+    safebrowsing: safebrowsing::SafeBrowsingLookup,
 }
 
 impl FilterEngine {
@@ -113,6 +116,7 @@ impl FilterEngine {
         );
         Self {
             state: RwLock::new(state),
+            safebrowsing: safebrowsing::SafeBrowsingLookup::new(),
         }
     }
 
@@ -149,6 +153,50 @@ impl FilterEngine {
 
     pub fn rule_count(&self) -> usize {
         self.state.read().total_rules
+    }
+
+    /// Parses a hostlist or plain domain list into the local Browsing Security threat database.
+    pub fn load_threat_domains(&self, raw_hostlist: &str) -> usize {
+        let mut added = 0usize;
+        let mut guard = self.state.write();
+        for line in raw_hostlist.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with('#') || t.starts_with('!') || t.starts_with('[') {
+                continue;
+            }
+            let domain = if let Some((_, rest)) = t.split_once(char::is_whitespace) {
+                rest.trim()
+            } else {
+                t
+            };
+            let clean = normalize_domain(domain);
+            if !clean.is_empty() && clean.contains('.') && guard.threat_domains.insert(clean) {
+                added += 1;
+            }
+        }
+        added
+    }
+
+    /// Checks Browsing Security threat list for a domain (local cache + live SHA-256 hash-prefix API).
+    pub async fn check_browsing_security_live(&self, domain: &str) -> FilterDecision {
+        let local = self.check_browsing_security(domain);
+        if matches!(local, FilterDecision::Blocked { .. }) {
+            return local;
+        }
+        let d = normalize_domain(domain);
+        if d.is_empty() || !d.contains('.') || d.parse::<std::net::IpAddr>().is_ok() {
+            return FilterDecision::Allowed;
+        }
+        if self.safebrowsing.is_threat(&d).await {
+            self.state.write().threat_domains.insert(d.clone());
+            return FilterDecision::Blocked {
+                rule: format!("||{}^$safebrowsing", d),
+                filter_name: "AdGuard Browsing Security (Live)".to_string(),
+                is_tracker: false,
+                block_type: LogBlockType::Safebrowsing,
+            };
+        }
+        FilterDecision::Allowed
     }
 
     /// Checks Browsing Security threat list for a domain.

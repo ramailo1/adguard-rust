@@ -24,3 +24,31 @@ pub fn set_run_on_startup(enabled: bool) -> anyhow::Result<()> {
 pub fn set_run_on_startup(_enabled: bool) -> anyhow::Result<()> {
     Ok(())
 }
+
+/// Registers or removes the `abp:` URL protocol handler (`HKCU\Software\Classes\abp`)
+/// so `abp:subscribe?...` links open with AdGuard Rust.
+#[cfg(windows)]
+pub fn set_abp_protocol_handler(enabled: bool) -> anyhow::Result<()> {
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let base = r"Software\Classes\abp";
+
+    if enabled {
+        let exe = std::env::current_exe()?;
+        let (key, _) = hkcu.create_subkey(base)?;
+        key.set_value("", &"URL:Adblock Plus Filter Subscription Protocol")?;
+        key.set_value("URL Protocol", &"")?;
+        let (cmd_key, _) = hkcu.create_subkey(format!(r"{base}\shell\open\command"))?;
+        cmd_key.set_value("", &format!("\"{}\" \"%1\"", exe.to_string_lossy()))?;
+    } else {
+        let _ = hkcu.delete_subkey_all(base);
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn set_abp_protocol_handler(_enabled: bool) -> anyhow::Result<()> {
+    Ok(())
+}

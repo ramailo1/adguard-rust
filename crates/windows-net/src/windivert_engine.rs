@@ -10,6 +10,8 @@ pub struct WinDivertConfig {
     pub http_port: u16,
     pub https_port: u16,
     pub dns_port: u16,
+    /// When true, outbound UDP/443 (QUIC / HTTP/3) is dropped so browsers fall back to TCP/443 for full filtering.
+    pub block_quic: bool,
 }
 
 /// Checks whether the current process has Windows Administrator privileges.
@@ -47,11 +49,16 @@ pub fn is_elevated() -> bool {
     }
 }
 
-/// Builds the WinDivert network filter string for capturing HTTP(80), HTTPS(443), and DNS(53).
+/// Builds the WinDivert network filter string for capturing HTTP(80), HTTPS(443), DNS(53), and optional QUIC(UDP/443).
 pub fn build_filter_expression(cfg: &WinDivertConfig) -> String {
+    let quic_clause = if cfg.block_quic {
+        " or (udp and udp.DstPort == 443)"
+    } else {
+        ""
+    };
     format!(
-        "((outbound and ip and ip.DstAddr != 127.0.0.1 and ((tcp and (tcp.DstPort == 80 or tcp.DstPort == 443)) or (udp and udp.DstPort == 53))) or (inbound and ip and ((tcp and (tcp.SrcPort == {} or tcp.SrcPort == {})) or (udp and udp.SrcPort == {}))))",
-        cfg.http_port, cfg.https_port, cfg.dns_port
+        "((outbound and ip and ip.DstAddr != 127.0.0.1 and ((tcp and (tcp.DstPort == 80 or tcp.DstPort == 443)) or (udp and udp.DstPort == 53){})) or (inbound and ip and ((tcp and (tcp.SrcPort == {} or tcp.SrcPort == {})) or (udp and udp.SrcPort == {}))))",
+        quic_clause, cfg.http_port, cfg.https_port, cfg.dns_port
     )
 }
 
@@ -176,6 +183,10 @@ impl WinDivertHandle {
                         match wd.recv(Some(&mut buf)) {
                             Ok(mut packet) => {
                                 let is_outbound = packet.address.outbound();
+                                if is_outbound && cfg.block_quic && is_outbound_udp_443(&packet.data) {
+                                    // Drop QUIC/HTTP3 so clients fall back cleanly to TCP/443 HTTPS filtering.
+                                    continue;
+                                }
                                 let modified = rewrite_ipv4_packet(
                                     packet.data.to_mut(),
                                     is_outbound,
@@ -229,6 +240,18 @@ impl Drop for WinDivertHandle {
     }
 }
 
+/// Returns true if an IPv4 packet is UDP with destination port 443 (QUIC / HTTP/3).
+pub fn is_outbound_udp_443(pkt: &[u8]) -> bool {
+    if pkt.len() < 20 || (pkt[0] >> 4) != 4 || pkt[9] != 17 {
+        return false;
+    }
+    let ihl = ((pkt[0] & 0x0f) as usize) * 4;
+    if pkt.len() < ihl + 8 {
+        return false;
+    }
+    u16::from_be_bytes([pkt[ihl + 2], pkt[ihl + 3]]) == 443
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,7 +278,9 @@ mod tests {
             http_port: 8080,
             https_port: 8443,
             dns_port: 5353,
+            block_quic: true,
         };
+        assert!(build_filter_expression(&cfg).contains("udp.DstPort == 443"));
         let nat = DashMap::new();
         let bypass = DashSet::new();
 
@@ -283,6 +308,7 @@ mod tests {
             http_port: 8080,
             https_port: 8443,
             dns_port: 5353,
+            block_quic: false,
         };
         let nat = DashMap::new();
         let bypass = DashSet::new();

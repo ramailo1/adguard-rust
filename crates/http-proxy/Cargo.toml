@@ -22,4 +22,5 @@ url.workspace = true
 bytes.workspace = true
 time.workspace = true
 flate2 = "1"
+socket2 = "0.6"
 webpki-roots = "0.26"

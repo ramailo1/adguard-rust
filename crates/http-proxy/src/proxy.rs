@@ -58,6 +58,12 @@ pub struct ProxyState {
     pub compress_http_body: AtomicBool,
     pub anti_dpi_fragment_delay_ms: AtomicU64,
     pub anti_dpi_increase_first_packet_size: AtomicBool,
+    pub tcp_keepalive_enabled: AtomicBool,
+    pub tcp_keepalive_idle_secs: AtomicU64,
+    pub tcp_keepalive_interval_secs: AtomicU64,
+    pub enforce_ct: AtomicBool,
+    pub enable_ocsp: AtomicBool,
+    pub enable_ech: AtomicBool,
     pub extensions_enabled: AtomicBool,
     pub active_userscripts: RwLock<Vec<CompiledUserscript>>,
     pub apps_config: RwLock<AppsManagementSettings>,
@@ -94,6 +100,12 @@ impl ProxyState {
             compress_http_body: AtomicBool::new(false),
             anti_dpi_fragment_delay_ms: AtomicU64::new(0),
             anti_dpi_increase_first_packet_size: AtomicBool::new(false),
+            tcp_keepalive_enabled: AtomicBool::new(true),
+            tcp_keepalive_idle_secs: AtomicU64::new(60),
+            tcp_keepalive_interval_secs: AtomicU64::new(15),
+            enforce_ct: AtomicBool::new(true),
+            enable_ocsp: AtomicBool::new(true),
+            enable_ech: AtomicBool::new(false),
             extensions_enabled: AtomicBool::new(true),
             active_userscripts: RwLock::new(Vec::new()),
             apps_config: RwLock::new(AppsManagementSettings::default()),
@@ -563,7 +575,7 @@ async fn handle_http_or_connect(
 
     if app_filter_traffic && !skip_localhost {
         if let Some((rule, filter_name, is_tracker, block_type)) =
-            check_all_filters(&ctx, &host, &full_url, referer, req_type, parsed.header("accept"))
+            check_all_filters(&ctx, &host, &full_url, referer, req_type, parsed.header("accept")).await
         {
             record_block(
                 &ctx,
@@ -612,6 +624,7 @@ async fn handle_http_or_connect(
     );
 
     let mut upstream = TcpStream::connect((host.as_str(), port)).await?;
+    apply_tcp_keepalive(&upstream, &ctx.state);
     let _guard = BypassPortGuard::register(&upstream, &ctx.bypass_ports);
     let rewritten_head = rewrite_request_head(&parsed, &host, &ctx.state, app_filter_traffic && !skip_localhost);
     write_head_with_anti_dpi(&mut upstream, &rewritten_head, &ctx.state).await?;
@@ -738,7 +751,7 @@ where
 
     if should_filter {
         if let Some((rule, filter_name, is_tracker, block_type)) =
-            check_all_filters(ctx, host, &full_url, referer, req_type, parsed.header("accept"))
+            check_all_filters(ctx, host, &full_url, referer, req_type, parsed.header("accept")).await
         {
             record_block(
                 ctx,
@@ -905,7 +918,7 @@ where
     Ok(())
 }
 
-fn check_all_filters(
+async fn check_all_filters(
     ctx: &ConnCtx,
     host: &str,
     full_url: &str,
@@ -927,7 +940,7 @@ fn check_all_filters(
     }
     if ctx.state.browsing_security_enabled.load(Ordering::Relaxed) {
         if let FilterDecision::Blocked { rule, filter_name, is_tracker, block_type } =
-            ctx.filter_engine.check_browsing_security(host)
+            ctx.filter_engine.check_browsing_security_live(host).await
         {
             return Some((rule, filter_name, is_tracker, block_type));
         }
@@ -1271,6 +1284,21 @@ fn update_content_length(resp_head: &str, new_len: usize) -> String {
         lines.push(format!("Content-Length: {}", new_len));
     }
     format!("{}\r\n\r\n", lines.join("\r\n"))
+}
+
+fn apply_tcp_keepalive(stream: &TcpStream, state: &ProxyState) {
+    if !state.tcp_keepalive_enabled.load(Ordering::Relaxed) {
+        return;
+    }
+    let idle = state.tcp_keepalive_idle_secs.load(Ordering::Relaxed).max(1);
+    let interval = state
+        .tcp_keepalive_interval_secs
+        .load(Ordering::Relaxed)
+        .max(1);
+    let ka = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(idle))
+        .with_interval(Duration::from_secs(interval));
+    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&ka);
 }
 
 fn add_gzip_encoding_header(resp_head: &str) -> String {
