@@ -52,6 +52,52 @@ body {
   background: var(--adg-scroll-thumb-hover);
 }
 
+/* Light mode surface, background, and border overrides */
+html.light .bg-adguard-bg {
+  background-color: #f4f7f5;
+}
+html.light .bg-adguard-bg\/40 {
+  background-color: rgba(244, 247, 245, 0.4);
+}
+html.light .bg-adguard-bg\/45 {
+  background-color: rgba(244, 247, 245, 0.45);
+}
+html.light .bg-adguard-bg\/60 {
+  background-color: rgba(244, 247, 245, 0.72);
+}
+html.light .bg-adguard-bg\/70 {
+  background-color: rgba(244, 247, 245, 0.85);
+}
+html.light .bg-adguard-surface {
+  background-color: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+html.light .bg-adguard-surface\/60 {
+  background-color: rgba(255, 255, 255, 0.75);
+}
+html.light .bg-adguard-surface\/95 {
+  background-color: rgba(255, 255, 255, 0.96);
+}
+html.light .bg-adguard-surface-elevated,
+html.light .hover\:bg-adguard-surface-elevated:hover {
+  background-color: #eef3f0;
+}
+html.light .border-adguard-border {
+  border-color: #dae2dd;
+}
+html.light .border-adguard-border\/60 {
+  border-color: rgba(218, 226, 221, 0.6);
+}
+html.light .border-adguard-border\/70 {
+  border-color: rgba(218, 226, 221, 0.75);
+}
+html.light .divide-adguard-border\/60 > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(218, 226, 221, 0.65);
+}
+html.light .divide-adguard-border\/70 > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(218, 226, 221, 0.75);
+}
+
 /* Light mode text & alert contrast overrides */
 html.light .text-white {
   color: #18201c;
